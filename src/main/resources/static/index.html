@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101417"><title>同映 · 同步观影房</title><link rel="stylesheet" href="/style.css"><script defer src="/playback-sync.js"></script><script defer src="/vendor/danmaku-2.0.10/danmaku.dom.js"></script><script defer src="/bullet-comments.js"></script><script defer src="/playlist.js"></script><script defer src="/room.js"></script></head>
+<body><main>
+<header><a class="brand" href="/"><span class="logo" aria-hidden="true">◐</span> 同映</a><span class="header-label">同步观影房</span></header>
+<section id="lobby">
+<div class="hero"><img src="/media/poster.jpg" alt=""><div class="hero-copy"><h1>一起看，<br>从同一秒开始。</h1><p>创建房间，把邀请链接发给朋友。</p></div></div>
+<form id="create"><label for="source">视频地址</label><div class="join"><input id="source" type="url" placeholder="粘贴 MP4 / WebM 直链，或留空使用演示短片"><button>创建观影房</button></div><div class="options"><label>观影模式 <select id="mode"><option value="screening">多人放映 · 各自缓冲</option><option value="friends">好友共看 · 等大家就绪</option></select></label><label><input id="hostOnly" type="checkbox"> 仅主持人可控制</label></div></form>
+</section>
+<section id="room" hidden><div class="room-head"><div><h1>观影房</h1><span id="status" role="status">正在连接…</span></div><button id="invite" class="secondary">复制邀请链接</button></div>
+<div class="screen"><video id="film" preload="auto" muted playsinline poster="/media/poster.jpg"></video><div id="bullet-layer" aria-hidden="true"></div></div>
+<div class="controls"><button id="toggle" disabled>播放</button><output id="time">00:00 / 00:00</output><input id="timeline" aria-label="播放进度" type="range" step="0.05" value="0" min="0" max="1" disabled><button class="secondary" id="sound">开启声音</button></div>
+<form id="bullet-form"><label for="bullet-text">发弹幕</label><input id="bullet-text" type="text" autocomplete="off" placeholder="说说这一幕…" aria-describedby="bullet-status"><button id="bullet-send" disabled>发送</button><label class="visibility"><input type="checkbox" id="bullet-visible" checked> 显示弹幕</label></form>
+<output id="bullet-status" role="status"></output>
+<section id="playlist" aria-labelledby="playlist-heading">
+<h2 id="playlist-heading">共享片单</h2><p id="now-playing"></p>
+<form id="queue-form"><label for="queue-source">视频直链</label><input id="queue-source" placeholder="粘贴视频直链" required><label for="queue-title">片名</label><input id="queue-title" maxlength="80" placeholder="可选"><button>加入片单</button></form>
+<ol id="queue-items"></ol><p id="queue-empty">暂无待播影片</p>
+<div class="queue-actions"><button type="button" class="secondary" id="queue-next">播放下一部</button><button type="button" class="secondary" id="queue-vote">投票切片</button><span id="queue-ballot"></span></div>
+<output id="queue-status" role="status"></output>
+</section>
+<p id="policy" class="hint"></p><details id="diagnostics"><summary>播放诊断</summary><output id="stats"></output></details>
+</section><p id="notice" role="status"></p></main></body></html>

@@ -1,0 +1,23 @@
+global
+    maxconn 4096
+
+defaults
+    mode http
+    timeout connect 1s
+    timeout client 30s
+    timeout server 30s
+    timeout tunnel 2m
+
+frontend watch_room
+    bind 127.0.0.1:@PUBLIC@
+    default_backend room_nodes
+
+backend room_nodes
+    balance roundrobin
+    option httpchk GET /internal/ready
+    http-check expect status 200
+    option redispatch
+    retries 1
+    default-server inter 500ms fall 2 rise 2 on-marked-down shutdown-sessions
+    server node-a 127.0.0.1:@A@ check
+    server node-b 127.0.0.1:@B@ check

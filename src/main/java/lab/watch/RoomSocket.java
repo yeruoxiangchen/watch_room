@@ -1,0 +1,176 @@
+package lab.watch;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.annotation.PreDestroy;
+import java.io.IOException;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.web.socket.adapter.NativeWebSocketSession;
+import org.redisson.api.RTopic;
+import org.redisson.api.RedissonClient;
+import org.redisson.client.codec.StringCodec;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.*;
+import org.springframework.web.socket.handler.*;
+
+@Component
+class RoomSocket extends TextWebSocketHandler {
+    private static final Logger LOG = LoggerFactory.getLogger(RoomSocket.class);
+    private static final Set<String> OPS = Set.of("sync", "play", "pause", "seek", "replay", "ready");
+    private static final Set<String> PLAYLIST = Set.of("enqueue","moveUp","moveDown","removeItem","playItem","next","voteSkip","ended","duration");
+    private final ConcurrentMap<String, Feed> feeds = new ConcurrentHashMap<>();
+    private final ScheduledThreadPoolExecutor cleanup = new ScheduledThreadPoolExecutor(1);
+    private final Rooms rooms;
+    private final ObjectMapper json;
+    private final RedissonClient redis;
+    private final String node;
+    private final ExecutorService writes = Executors.newFixedThreadPool(2);
+
+    RoomSocket(Rooms rooms, ObjectMapper json, RedissonClient redis, @Value("${watch.node:local}") String node) {
+        this.node = node;
+        this.rooms = rooms;
+        this.json = json;
+        this.redis = redis;
+        cleanup.setRemoveOnCancelPolicy(true);
+    }
+
+    private final class Feed {
+        final ConcurrentMap<String, SessionOutbox> members = new ConcurrentHashMap<>();
+        final RTopic topic;
+        final int listener;
+        ScheduledFuture<?> retirement;
+        Feed(String room) {
+            topic = redis.getTopic(Rooms.channel(room), StringCodec.INSTANCE);
+            listener = topic.addListener(String.class, (channel, body) -> {
+                try {
+                    JsonNode event = json.readTree(body);
+                    if ("comment".equals(event.path("type").asText())) {
+                        members.values().forEach(out -> out.comment(body));
+                        return;
+                    }
+                    var state = event.path("state");
+                    long version = state.path("revision").asLong(state.path("version").asLong());
+                    members.values().forEach(out -> out.snapshot(version, body));
+                } catch (IOException e) { throw new IllegalStateException(e); }
+            });
+        }
+        void retire() { topic.removeListener(listener); }
+    }
+
+    @PreDestroy void stopListening() {
+        cleanup.shutdownNow();
+        feeds.values().forEach(feed -> {
+            feed.retire();
+            feed.members.values().forEach(SessionOutbox::clear);
+        });
+        writes.shutdown();
+    }
+
+    @Override public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+        String path = session.getUri().getPath();
+        String room = path.substring(path.lastIndexOf('/') + 1);
+        try { if (!UUID.fromString(room).toString().equals(room)) throw new IllegalArgumentException(); }
+        catch (IllegalArgumentException e) { session.close(CloseStatus.BAD_DATA); return; }
+        var nativeSession = ((NativeWebSocketSession) session).getNativeSession(jakarta.websocket.Session.class);
+        var remote = nativeSession.getAsyncRemote();
+        remote.setSendTimeout(3000);
+        SessionOutbox writer = new SessionOutbox(writes, new SessionOutbox.Transport() {
+            public void write(String text, Consumer<Boolean> completed) {
+                remote.sendText(text, result -> completed.accept(result.isOK()));
+            }
+            public void close(CloseStatus reason) {
+                try { session.close(reason); } catch (IOException ignored) { }
+            }
+        });
+        session.getAttributes().put("room", room);
+        session.getAttributes().put("writer", writer);
+        // Register before reading so an update between snapshot and subscribe cannot be lost.
+        feeds.compute(room, (key, feed) -> {
+            if (feed == null) feed = new Feed(room);
+            if (feed.retirement != null) feed.retirement.cancel(false);
+            feed.members.put(session.getId(), writer);
+            return feed;
+        });
+        respond(session, "sync", 0, 0, "", "", null);
+    }
+
+    @Override protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
+        JsonNode input;
+        try { input = json.readTree(message.getPayload()); }
+        catch (IOException e) { session.close(CloseStatus.BAD_DATA); return; }
+        String op = input == null ? "" : input.path("op").asText();
+        var writer = (SessionOutbox) session.getAttributes().get("writer");
+        if ("sync".equals(op) && input.path("comments").asBoolean(false)) writer.enableComments();
+        if ("comment".equals(op)) {
+            writer.enableComments();
+            String result = rooms.comment((String) session.getAttributes().get("room"), session.getId(), input);
+            String id = input.path("id").asText("");
+            // Best-effort feedback must not occupy the reliable playback-receipt queue.
+            writer.commentAck(json.createObjectNode().put("type","comment_ack")
+                .put("id",id.length() <= 36 ? id : "").put("result",result).toString());
+            return;
+        }
+        if ("sync".equals(op)) {
+            String viewer = input.path("viewer").asText("");
+            if (Rooms.uuid(viewer)) session.getAttributes().putIfAbsent("viewer",viewer);
+        }
+        ObjectNode args = null;
+        if (PLAYLIST.contains(op)) {
+            args = rooms.playlistArgs(op, input);
+            if (args == null) op = "invalid";
+        }
+        if ((!OPS.contains(op) && !PLAYLIST.contains(op) && !op.equals("invalid")) || (!op.equals("sync") && !input.path("version").isIntegralNumber())) {
+            session.close(CloseStatus.BAD_DATA); return;
+        }
+        double position = input.path("position").asDouble(-1);
+        if (op.equals("seek") && (!input.path("position").isNumber() || !Double.isFinite(position)
+            || position < 0 || position > 7 * 86400)) { session.close(CloseStatus.BAD_DATA); return; }
+        respond(session, op, input.path("version").asLong(), position, input.path("request").asText(""), input.path("token").asText(""), args);
+    }
+
+    private void respond(WebSocketSession session, String op, long version, double pos, String request, String token, ObjectNode args) throws Exception {
+        ObjectNode reply = (ObjectNode) rooms.execute((String) session.getAttributes().get("room"), op, version, pos, session.getId(), token,
+            (String) session.getAttributes().getOrDefault("viewer",""), args);
+        if (!op.equals("sync") && !op.equals("ready")) {
+            LOG.debug("room={} node={} op={} expectedVersion={} result={} resultingVersion={}",
+                session.getAttributes().get("room"), node, op, version, reply.path("type").asText(),
+                reply.path("state").path("version").asLong());
+        }
+        reply.put("node", node);
+        if (!request.isEmpty()) reply.put("request", request);
+        ((SessionOutbox) session.getAttributes().get("writer")).reply(reply.toString(),
+            "missing".equals(reply.path("type").asText()));
+    }
+
+    @Override public void afterConnectionClosed(WebSocketSession session, CloseStatus status) throws Exception {
+        String room = (String) session.getAttributes().get("room");
+        var writer = (SessionOutbox) session.getAttributes().get("writer");
+        if (writer != null) writer.clear();
+        if (room == null) return;
+        feeds.computeIfPresent(room, (key, feed) -> {
+            feed.members.remove(session.getId());
+            if (feed.members.isEmpty() && !cleanup.isShutdown()) {
+                feed.retirement = cleanup.schedule(() -> feeds.computeIfPresent(key, (id, current) -> {
+                    if (current != feed || !current.members.isEmpty()) return current;
+                    current.retire();
+                    return null;
+                }), 2, TimeUnit.SECONDS);
+            }
+            return feed;
+        });
+        rooms.execute(room, "leave", 0, 0, session.getId(), "", "", null);
+    }
+}
