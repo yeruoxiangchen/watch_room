@@ -171,9 +171,10 @@ class RoomBilibili {
       }
     }
   }
-  select(key) {
+  async select(key) {
     if(!this.base)return;
     const opt=this.options.find(o=>o.key===key);if(!opt)return;
+    const generation=++this.generation;
     this.dash?.reset();this.dash=null;
     $('bili-help').hidden=true;
     if(this.isLive){
@@ -181,6 +182,16 @@ class RoomBilibili {
     } else if(key==='mp4'){
       film.src=this.endpoint('/media');film.load();
     } else {
+      let dashjs;
+      try { dashjs=await loadDashPlayer(); }
+      catch (error) {
+        if (generation===this.generation) {
+          $('bili-account-status').textContent=error.message;
+          $('bili-help').hidden=false;
+        }
+        return;
+      }
+      if (generation!==this.generation) return;
       const player=this.dash=dashjs.MediaPlayer().create();
       player.on(dashjs.MediaPlayer.events.ERROR,()=>{
         if(this.dash!==player)return;

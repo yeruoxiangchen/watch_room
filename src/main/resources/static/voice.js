@@ -49,8 +49,38 @@ class RoomVoiceChat {
       if (attempt===this.generation) this.leave(true,e.name==='NotAllowedError'?'麦克风权限未开启，可在浏览器地址栏授权后重试。':e.message);
     }
   }
+  disconnected() {
+    if (!this.ctx) return;
+    if (!this.id && !this.reconnecting) {
+      this.leave(false,'语音加入已中断，可重新加入。');
+      return;
+    }
+    this.reconnecting=true;
+    this.waitingForSelf=false;
+    this.id=null;
+    clearTimeout(this.timeout);
+    clearInterval(this.heartbeat);
+    this.clearPeers();
+    this.button.disabled=false;
+    this.button.textContent='退出语音';
+    this.status.textContent='语音暂时断开，等待恢复；仍可静音或退出。';
+    if (!this.recoveryTimer) this.recoveryTimer=setTimeout(()=>
+      this.leave(false,'连接中断超过 30 秒，麦克风已释放。'),30000);
+  }
+  roomConnected() {
+    if (!this.reconnecting || this.waitingForSelf || !this.ctx) return;
+    this.waitingForSelf=this.send({op:'voice_join',name:this.name.value.trim()});
+  }
+  clearPeers() {
+    for (const peer of this.peers.values()) peer.gain.disconnect();
+    this.peers.clear();
+    document.getElementById('voice-peers').replaceChildren();
+  }
   leave(notify,reason='已退出语音') {
     ++this.generation;
+    clearTimeout(this.recoveryTimer);
+    this.recoveryTimer=null;
+    this.reconnecting=this.waitingForSelf=false;
     if(notify) this.send({op:'voice_leave'});
     clearTimeout(this.timeout);
     clearInterval(this.heartbeat);
@@ -60,7 +90,7 @@ class RoomVoiceChat {
     if(this.capture) {this.capture.port.onmessage=null; this.capture.disconnect(); this.capture=null;}
     this.input?.disconnect(); this.input=null;
     this.ctx?.close().catch(()=>{}); this.ctx=null;
-    this.peers.clear(); document.getElementById('voice-peers').replaceChildren();
+    this.clearPeers();
     this.button.disabled=!window.isSecureContext; this.button.textContent='加入语音';
     this.name.disabled=false; this.mute.hidden=true; this.mute.textContent='关闭麦克风';
     this.status.textContent=reason;
@@ -69,6 +99,10 @@ class RoomVoiceChat {
     if(!this.ctx) return;
     if(m.type==='voice_error') {this.leave(false,m.reason==='full'?'语音席位已满（8 人）。':'房间已过期。');return;}
     if(m.type==='voice_self') {
+      this.reconnecting=this.waitingForSelf=false;
+      clearTimeout(this.recoveryTimer);
+      this.recoveryTimer=null;
+      clearInterval(this.heartbeat);
       clearTimeout(this.timeout);
       this.id=m.id; this.button.disabled=false; this.button.textContent='退出语音';
       this.mute.hidden=false; this.name.disabled=true;
@@ -89,6 +123,7 @@ class RoomVoiceChat {
       if(p.next>ctx.currentTime+.25) return;
       const clip=ctx.createBufferSource(); clip.buffer=buffer; clip.connect(p.gain);
       const start=p.next<ctx.currentTime ? ctx.currentTime+.06 : p.next;
+      clip.onended=()=>clip.disconnect();
       clip.start(start); p.next=start+buffer.duration;
     }
   }

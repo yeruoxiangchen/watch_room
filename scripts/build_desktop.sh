@@ -27,7 +27,7 @@ compiler="$sdkbase/${sdkrow%% *}/Roslyn/bincore/csc.dll"
 refs=()
 for name in mscorlib System System.Core System.Drawing System.Windows.Forms Microsoft.VisualBasic; do refs+=("-r:$ref/$name.dll"); done
 "$sdk" "$compiler" -nologo -noconfig -nostdlib -utf8output -deterministic+ -target:winexe -platform:x64 -out:"$package/WatchRoom.exe" "${refs[@]}" \
-    -r:"$package/Microsoft.Web.WebView2.WinForms.dll" -r:"$package/Microsoft.Web.WebView2.Core.dll" "$ROOT/desktop/windows/Program.cs"
+    -r:"$package/Microsoft.Web.WebView2.WinForms.dll" -r:"$package/Microsoft.Web.WebView2.Core.dll" "$ROOT/desktop/windows/Program.cs" "$ROOT/desktop/windows/Campus.cs"
 openssl x509 -in "$DATA/tls/watch-room-ca.crt" -outform der -out "$package/WatchRoomCampus.cer"
 "${MAKENSIS:-makensis}" -V2 "-DPACKAGE=$package" "$ROOT/desktop/windows/installer.nsi"
 publish="$DATA/media/desktop"

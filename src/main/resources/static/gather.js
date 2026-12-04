@@ -31,7 +31,7 @@ class Gathering {
   constructor(id,owner) {
     if(!id)return;
     const key='watch:attendee-secret:'+id;
-    this.secret=owner || sessionStorage.getItem(key) || roomUUID();
+    this.secret=owner || sessionStorage.getItem(key) || restoredRoom?.member || roomUUID();
     sessionStorage.setItem(key,this.secret);
     this.reset();
     this.name=sessionStorage.getItem('watch:nickname') || (owner?'房主':'好友 '+roomUUID().slice(0,4));

@@ -1,10 +1,34 @@
 'use strict';
 
+// These vendor distributions expect classic-script globals. Share concurrent loads and allow retries.
+function playerLibrary(path, exported) {
+  let pending;
+  return () => {
+    if (window[exported]) return Promise.resolve(window[exported]);
+    if (!pending) pending=new Promise((resolve,reject)=>{
+      const script=document.createElement('script');
+      script.src=path;
+      const finish=()=>{
+        script.remove();
+        pending=null;
+        if (window[exported]) resolve(window[exported]);
+        else reject(new Error('播放器组件加载失败，请重试。'));
+      };
+      script.onload=script.onerror=finish;
+      document.head.append(script);
+    });
+    return pending;
+  };
+}
+const loadHlsPlayer=playerLibrary('/vendor/hls.js-1.7.4/hls.light.min.js','Hls');
+const loadDashPlayer=playerLibrary('/vendor/dashjs-5.1.0/dash.all.min.js','dashjs');
+
 // A frame's PDT and its presentation timestamp describe what a viewer has
 // actually seen. A playlist edge or the end of a buffer is not a frame sample.
 class RoomLiveHls {
-  constructor(video) { this.video = video; }
+  constructor(video) { this.video = video; this.generation=0; }
   close() {
+    ++this.generation;
     if (this.callback != null) this.video.cancelVideoFrameCallback(this.callback);
     this.callback = null;
     this.player?.destroy();
@@ -15,18 +39,27 @@ class RoomLiveHls {
     this.error = '';
     this.video.playbackRate = 1;
   }
-  open(source, instance) {
+  async open(source, instance) {
     this.close();
     this.instance = instance;
-    if (window.Hls?.isSupported()) {
-      const hls = this.player = new Hls({maxLiveSyncPlaybackRate:1});
+    const generation=this.generation;
+    let Hls;
+    try { Hls=await loadHlsPlayer(); }
+    catch (error) {
+      if (generation!==this.generation) return;
+      if (!this.video.canPlayType('application/vnd.apple.mpegurl')) { this.error=error.message; return; }
+    }
+    if (generation!==this.generation) return;
+    if (Hls?.isSupported()) {
+      const hls = this.player = new Hls({maxLiveSyncPlaybackRate:1, backBufferLength:30});
       // A short live manifest can evict a fragment before a slow viewer displays
       // it. FRAG_BUFFERED carries the media timeline adjusted by the demuxer.
       hls.on(Hls.Events.FRAG_BUFFERED, (_, {frag}) => {
         if (frag.type !== 'main' || !Number.isFinite(frag.programDateTime)) return;
         this.fragmentHistory = this.fragmentHistory.filter(f =>
           !(f.cc === frag.cc && f.sn === frag.sn));
-        this.fragmentHistory.push(frag);
+        const {cc,sn,start,duration,programDateTime}=frag;
+        this.fragmentHistory.push({cc,sn,start,duration,programDateTime});
         if (this.fragmentHistory.length > 128) this.fragmentHistory.shift();
       });
       hls.on(Hls.Events.ERROR, (_, error) => {

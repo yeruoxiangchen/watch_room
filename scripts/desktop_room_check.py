@@ -22,7 +22,8 @@ async def main():
         browser = await pw.chromium.launch(args=["--no-sandbox", "--no-proxy-server",
             "--ignore-certificate-errors-spki-list="+pin, "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--autoplay-policy=no-user-gesture-required"])
         options = dict(ignore_https_errors=True, permissions=["microphone"])
-        host = await browser.new_page(user_agent="Chromium WatchRoomDesktop/1.0", **options)
+        host_context = await browser.new_context(user_agent="Chromium WatchRoomDesktop/1.1", **options)
+        host = await host_context.new_page()
         guest = await browser.new_page(viewport={"width": 390, "height": 844}, **options)
         await host.goto(origin)
         await expect(host.locator("#desktop-download")).to_be_hidden()
@@ -60,7 +61,40 @@ async def main():
                 raise
         for page in [host, guest]:
             await page.wait_for_function('voice.peers.size===1 && [...voice.peers.values()][0].next>0')
-        result = dict(room=room, drag_upload=True, invite_preview=True, bidirectional_controls=True,
+        # Calling the desktop reconnect action on a healthy socket preserves the document and capture.
+        await host.evaluate("""() => {
+            window.savedTrack=voice.stream.getAudioTracks()[0];
+            window.savedSocket=socket;
+            if (!refreshRoomConnection() || savedSocket !== socket) throw Error('socket replaced');
+        }""")
+        await host.locator('#voice-mute').click()
+        await host.evaluate("socket.close()")
+        await host.wait_for_function("socket !== savedSocket && ready && !!voice.id && voice.peers.size===1")
+        assert await host.evaluate("voice.stream.getAudioTracks()[0]===savedTrack && !savedTrack.enabled")
+        await host.locator('#voice-mute').click()
+        await guest.wait_for_function("id=>voice.peers.get(id)?.next>voice.ctx.currentTime", arg=await host.evaluate("voice.id"))
+        # While offline the user can explicitly leave; a later reconnect must not reopen the mic.
+        await host.context.set_offline(True)
+        await host.wait_for_function("voice.reconnecting===true")
+        await host.locator('#voice-join').click()
+        assert await host.evaluate("savedTrack.readyState==='ended' && !voice.ctx")
+        await host.context.set_offline(False)
+        await host.wait_for_function("ready && !voice.ctx && socket.readyState===WebSocket.OPEN")
+        # An unattended outage also releases capture after its grace period.
+        await guest.evaluate("window.previousTrack=voice.stream.getAudioTracks()[0]")
+        await guest.context.set_offline(True)
+        await guest.wait_for_function("!voice.ctx && previousTrack.readyState==='ended'", timeout=40000)
+        # A fresh window has empty sessionStorage, like a recreated WebView.
+        owner = await host.evaluate("token")
+        room_url = host.url
+        await host.close()
+        reopened = await host_context.new_page()
+        await reopened.goto(room_url)
+        await reopened.wait_for_function("ready && !!token")
+        assert owner and await reopened.evaluate("token") == owner
+        await reopened.close()
+        result = dict(room=room, reconnect_preserved_track_and_mute=True, offline_exit_released_mic=True, prolonged_outage_released_mic=True,
+                      reopened_owner_credential=True, drag_upload=True, invite_preview=True, bidirectional_controls=True,
                       synthetic_voice_received_both_ways=True, client='Chromium with desktop UA + mobile viewport')
         dest = data/'checks/desktop-room.json'
         dest.parent.mkdir(exist_ok=True)

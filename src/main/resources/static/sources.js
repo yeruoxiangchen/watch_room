@@ -37,6 +37,22 @@ function uploadVideo(file, output) {
 }
 
 const roomIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+// Keep only the last desktop room's credentials in this OS user's WebView profile.
+function lastDesktopRoom() {
+  if (!navigator.userAgent.includes('WatchRoomDesktop/')) return null;
+  try {
+    const saved=JSON.parse(localStorage.getItem('watch:desktop-room'));
+    if (saved && roomIdPattern.test(saved.id) && saved.until>Date.now()) return saved;
+    localStorage.removeItem('watch:desktop-room');
+  } catch {}
+  return null;
+}
+function rememberDesktopRoom(id,owner,member) {
+  if (!navigator.userAgent.includes('WatchRoomDesktop/')) return;
+  try {
+    localStorage.setItem('watch:desktop-room', JSON.stringify({id,owner,member,until:Date.now()+86400000}));
+  } catch {}
+}
 function recentRooms() {
   try {
     const entries = JSON.parse(localStorage.getItem('watch:recent') || '[]');

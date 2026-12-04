@@ -142,3 +142,13 @@ Windows 10/11 x64 可从大厅右上角下载「Windows 客户端」，安装后
 房主可把一个 MP4/WebM 拖进大厅，选择开场人数，点击「创建房间」后才会上传。朋友用普通邀请链接进入，Windows 设备也可在邀请预览中选择「用已安装的 Windows 客户端打开」。桌面工具栏支持置顶、小窗和重新连接。浏览器和客户端分别保存登录状态；在哪里创建房间，就从哪里主持。
 
 Linux 打包入口为 `bash scripts/build_desktop.sh`（.NET SDK 8、NSIS 3、OpenSSL、unzip、curl）。使用项目已有的校园公开 CA，安装包发布至 `$WATCH_DATA/media/desktop/WatchRoom-Setup-x64.exe`（默认数据根目录为 `/data/zjr/watch_room`）。签名证书及 WebView2 Runtime 不包含在安装包内。
+
+客户端 1.1 在同房邀请时置前原窗口；点击「重新连接」优先请求最新房间状态。已加入语音的成员短暂掉线时保留原麦克风与静音选择，30 秒恢复期内可以主动退出，超时会释放采集设备。完整退出后重新进房需要手动开麦。客户端在自己的 WebView 用户目录中记住最近一个已进入房间的身份，重新开窗可从大厅「最近访问」返回；恢复凭据的有效期为 24 小时，主持权限由当前房间状态决定。
+
+WebView2 浏览器进程异常退出时重建控件，渲染进程退出时重新导航；30 秒内连续失败时交由「重新连接」手动恢复。大厅最小化使用 Low 内存目标，活动房间保持 Normal。关闭窗口显式释放控件。实现参考 [微软 WinForms 示例](https://github.com/MicrosoftEdge/WebView2Samples/blob/main/SampleApps/WebView2WindowsFormsBrowser/BrowserForm.cs) 和 [WebView2 进程故障处理](https://learn.microsoft.com/microsoft-edge/webview2/concepts/process-related-events)。
+
+Windows 上关闭现有同映，再从 PowerShell 运行 `& "$env:LOCALAPPDATA\Programs\WatchRoom\check-processes.ps1"`，可检查重复启动是否复用宿主，采样空闲进程树并核对正常关闭后已观测进程是否退出。
+
+客户端 1.2 只在实际选用 HLS 或 DASH 时加载对应的播放器。HLS 请求保留约 30 秒已播缓冲，直播同步保存最近 128 个分片的时间信息。窗口改变大小时仅在内存目标改变时通知 WebView2。窗口和浏览器控件由 WinForms 的 STA 界面线程管理，重复的异步重连请求会合并，过期导航的回调会被忽略。
+
+程序文件位于 `%LOCALAPPDATA%\Programs\WatchRoom`，浏览器缓存和登录状态归 WebView2 管理，使用 `%LOCALAPPDATA%\WatchRoom\BrowserProfile`。1.2 起，客户端运行期间共享打开同一用户的 `installation.lock`，安装器和卸载器必须独占打开它才能继续；系统在进程退出时释放句柄。从旧版升级前请先退出旧版。资源采样只由独立的 Windows 检查脚本按需执行。[WebView2 线程模型](https://learn.microsoft.com/microsoft-edge/webview2/concepts/threading-model) · [WebView2 用户数据目录管理](https://learn.microsoft.com/microsoft-edge/webview2/concepts/user-data-folder)

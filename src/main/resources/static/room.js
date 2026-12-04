@@ -6,7 +6,9 @@ let socket, timer, retry = 400, terminal = false, state = null, pending = null;
 const timing = new RoomClock();
 const driftControl = new DriftControl();
 const tokenKey = id => 'watch-control:' + id;
-const token = room ? sessionStorage.getItem(tokenKey(room)) : null;
+const lastRoom = lastDesktopRoom();
+const restoredRoom = lastRoom && lastRoom.id === room ? lastRoom : null;
+const token = room ? sessionStorage.getItem(tokenKey(room)) || restoredRoom?.owner : null;
 const party = new Gathering(room,token);
 function isHost() {return (state?.partySize || state?.hostOnly) ? party.member && state.hostMember===party.member : !!token;}
 let waitReported = -1, deadlineCheck = 0, startTimer, reposition = true, autoSeeks = 0;
@@ -137,9 +139,16 @@ function request(op, position, extra = {}) {
 }
 request.sequence = 0;
 
+function refreshRoomConnection() {
+  if (!room || terminal) return false;
+  if (socket?.readyState === WebSocket.OPEN) request('sync');
+  else if (!socket || socket.readyState === WebSocket.CLOSED) connect();
+  return true;
+}
+
 function connect() {
   clearTimeout(timer);
-  if (terminal || !navigator.onLine) return;
+  if (terminal || !navigator.onLine || (socket && socket.readyState !== WebSocket.CLOSED)) return;
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/rooms/' + room);
   socket = ws;
   ws.onopen = () => {
@@ -153,7 +162,7 @@ function connect() {
     if (msg.type.startsWith('voice_')) {voice.receive(msg);return;}
     if (msg.type === 'comment') { bullets.receive(msg); return; }
     if (msg.type === 'comment_ack') { bullets.acknowledge(msg); return; }
-    if (msg.type === 'missing') { terminal = true; $('status').textContent = '房间已过期或不存在'; return; }
+    if (msg.type === 'missing') { terminal = true; if (voice.ctx) voice.leave(false,'房间已过期，麦克风已释放。'); $('status').textContent = '房间已过期或不存在'; return; }
     if(msg.member) party.member=msg.member;
     if(msg.request===party.action) $('party-message').textContent=({hostPresent:'主持人仍在线或处于重连等待期。',waiting:'还有成员未到齐或未准备。', forbidden:'此操作需要主持人权限。', conflict:'房间状态已变化，请重试。'})[msg.type] || '';
     const playlistReply = playlist.pending && playlist.pending.request === msg.request;
@@ -185,7 +194,10 @@ function connect() {
         const title = name || '观影房 · '+room.slice(0,8);
         $('room-title').textContent = title;
         document.title = title+' · 同映';
-        if (!state) rememberRoom(room,title);
+        if (!state) {
+          rememberRoom(room,title);
+          rememberDesktopRoom(room,token,party.secret);
+        }
         const platform = $('platform');
         const id=youtubeId(source);
         if(id) yt.open(id); else yt.close();
@@ -243,6 +255,7 @@ function connect() {
       $('room').dataset.version = state.version;
     }
     ready = true; retry = 400;
+    voice.roomConnected();
     if(!voice.ctx) $('voice-join').disabled=!window.isSecureContext;
     $('voice-secure').href='/voice-secure?room='+room;
     $('status').textContent = !state.source ? '等待选片' : state.gathering ? '等待到齐开场' : state.liveHls ? 'HLS 直播' : state.embed ? '平台播放 · 片单已同步' : state.waitUntil ? '等待成员缓冲（最多 6 秒）' : '已同步';
@@ -257,8 +270,8 @@ function connect() {
   ws.onclose = () => {
     if (ws !== socket) return;
     party.reset(); party.member=null;
-    if(voice.ctx) voice.leave(false,'语音连接已断开，重连后可重新加入。');
-    $('voice-join').disabled=true;
+    voice.disconnected();
+    $('voice-join').disabled=!voice.ctx;
     bullets.disconnect(); playlist.disconnect(); durationSent = null;
     live.target = null;
     ready = false; pending = null; sent.clear(); controls();
@@ -347,7 +360,7 @@ film.ontimeupdate = () => {
 if (room) {
   $('lobby').hidden = true; $('room').hidden = false;
   window.addEventListener('offline', () => { socket?.close(); });
-  window.addEventListener('online', () => { if (!socket || socket.readyState >= WebSocket.CLOSING) connect(); });
+  window.addEventListener('online', refreshRoomConnection);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) { timing.samples = []; driftControl.reset(); request('sync'); }
   });
