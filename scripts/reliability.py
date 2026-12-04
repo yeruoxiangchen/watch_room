@@ -34,6 +34,9 @@ async def failover(private, ports):
         try:
             first = await browser.new_page()
             await first.goto(gateway)
+            await first.locator('input[name=start][value=link]').check()
+            await first.locator('#source').fill('/media/demo.webm')
+            await first.locator('#gather').uncheck()
             await first.locator("#create button").click()
             await first.wait_for_url("**/?room=*")
             await expect(first.locator("#toggle")).to_be_enabled()

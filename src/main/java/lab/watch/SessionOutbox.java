@@ -20,7 +20,19 @@ final class SessionOutbox {
     private final ArrayDeque<Frame> comments = new ArrayDeque<>();
     private static final int MAX_COMMENT_ACKS = 8;
     private final ArrayDeque<Frame> commentAcks = new ArrayDeque<>();
-    private boolean acceptsComments;
+    private boolean acceptsComments, acceptsVoice;
+    private final ArrayDeque<Frame> audio = new ArrayDeque<>();
+    synchronized void voiceEnabled(boolean on) {
+        acceptsVoice = on;
+        if (!on) audio.clear();
+    }
+    synchronized void voice(String body, boolean roster) {
+        if (closed || !acceptsVoice) return;
+        if (roster) { reply(body,false); return; }
+        if (audio.size() >= 12) audio.removeFirst();
+        audio.addLast(new Frame(body,false));
+        schedule();
+    }
     private Frame snapshot;
     private long highestVersion = -1;
     private boolean busy, closed;
@@ -78,7 +90,8 @@ final class SessionOutbox {
                 next = snapshot;
                 snapshot = null;
             } else if (!commentAcks.isEmpty()) next = commentAcks.removeFirst();
-            else next = comments.pollFirst();
+            else if (!comments.isEmpty()) next = comments.removeFirst();
+            else next = audio.pollFirst();
             if (next == null) {
                 busy = false;
                 return;
@@ -97,13 +110,14 @@ final class SessionOutbox {
 
     private synchronized void finishedWrite() {
         busy = false;
-        if (!closed && (snapshot != null || !replies.isEmpty() || !commentAcks.isEmpty() || !comments.isEmpty())) schedule();
+        if (!closed && (snapshot != null || !replies.isEmpty() || !commentAcks.isEmpty() || !comments.isEmpty() || !audio.isEmpty())) schedule();
     }
 
     synchronized void clear() {
         closed = true;
         replies.clear();
         comments.clear();
+        audio.clear();
         commentAcks.clear();
         snapshot = null;
     }

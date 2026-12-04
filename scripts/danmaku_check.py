@@ -96,7 +96,9 @@ async def ui(browser):
         await guest.wait_for_function("socket !== oldSocket && ready && socket.readyState === 1")
         await send(host, "重连后收到这一条")
         await visible(guest, "重连后收到这一条")
-        assert [r["text"] for r in await host.evaluate("shown")] == [first, "重连后收到这一条"]
+        await visible(host, "重连后收到这一条")
+        host_texts = [r["text"] for r in await host.evaluate("shown")]
+        assert host_texts == [first, "重连后收到这一条"], host_texts
         assert [r["text"] for r in await guest.evaluate("shown")].count(first) == 1
         await host.locator("#toggle").click()
         await guest.wait_for_function("!film.paused && bullets.mediaPosition() > 9.25")

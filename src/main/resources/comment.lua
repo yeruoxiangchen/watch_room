@@ -25,5 +25,6 @@ for _,key in ipairs({member,group}) do
 end
 redis.call('SET', nonce, '1', 'EX', 90)
 redis.call('PUBLISH', ARGV[6], cjson.encode({type='comment', id=ARGV[1], text=ARGV[2],
-    position=pos, timeline=timeline, created=now}))
+    position=pos, timeline=timeline, created=now,
+    program=state.liveHls and tonumber(ARGV[7]) > 0 and tonumber(ARGV[7]) or nil}))
 return 'accepted'

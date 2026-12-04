@@ -11,4 +11,4 @@ if [[ -d "$mirror" ]]; then
   args=(-s "$DATA/cache/settings.xml")
 fi
 export MAVEN_OPTS="-Djava.io.tmpdir=$TMPDIR -Duser.home=$DATA"
-exec "$mvn" -B -ntp "${args[@]}" -Dmaven.repo.local="$DATA/cache/maven" -Dbuild.output="$DATA/build" package
+exec "$mvn" -B -ntp "${args[@]}" -Dmaven.repo.local="$DATA/cache/maven" -Dbuild.output="${WATCH_BUILD_OUTPUT:-$DATA/build}" package

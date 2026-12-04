@@ -10,6 +10,13 @@ defaults
 
 frontend watch_room
     bind 127.0.0.1:@PUBLIC@
+@LAN_BIND@
+@TLS_BIND@
+    http-request del-header Forwarded
+    http-request del-header X-Forwarded-Host
+    http-request set-header X-Forwarded-Port %[dst_port]
+    http-request set-header X-Forwarded-Proto http
+    http-request set-header X-Forwarded-Proto https if { ssl_fc }
     default_backend room_nodes
 
 backend room_nodes

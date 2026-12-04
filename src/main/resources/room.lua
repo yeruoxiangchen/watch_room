@@ -16,14 +16,26 @@ state.instance = state.instance or state.room
 state.revision = state.revision or state.version
 state.queueVersion = state.queueVersion or 0
 local queue = state.queue or {}
+-- Upgrade public Bilibili entries saved by the iframe-based player.
+local function upgradeMedia(item)
+  local roomId = item.embed and string.match(item.embed, '^/api/bilibili/live/(%d+)/player$')
+  if roomId then
+    item.embed, item.liveHls, item.liveUrl = '', true, '/api/bilibili/live/' .. roomId .. '/index.m3u8'
+  end
+  if item.embed and string.match(item.embed, '^https://player%.bilibili%.com/') then item.embed = '' end
+end
+upgradeMedia(state)
+for _,item in ipairs(queue) do upgradeMedia(item) end
+local liveTarget
 local function reply(kind)
-  return cjson.encode({type=kind, state=state, now=now})
+  return cjson.encode({type=kind, state=state, now=now, liveTarget=liveTarget})
 end
 local function commit(playback)
   if playback then state.version = state.version + 1 end
   state.revision = state.revision + 1
   state.queue = #queue > 0 and queue or nil
   state._owner = owner
+  if state.deputyMember then redis.call('EXPIRE',base..':deputy',86400) end
   redis.call('SET', base, cjson.encode(state), 'EX', 86400)
   state._owner = nil
   local msg = reply('state')
@@ -36,7 +48,7 @@ local function resetBallot()
 end
 local function playback(pos, resume)
   state.position, state.at, state.playing, state.waitUntil = pos, now, resume, nil
-  if state.mode == 'friends' then
+  if state.mode == 'friends' and not state.liveHls then
     redis.call('DEL', pending)
     if resume then
       redis.call('ZREMRANGEBYSCORE', live, '-inf', now)
@@ -47,15 +59,21 @@ local function playback(pos, resume)
   end
   return commit(true)
 end
-local function advance(index)
+local function advance(index, autoplay)
   local nextItem = table.remove(queue, index)
+  redis.call('DEL','wr:bili:grant:'..state.room)
   state.instance = state.room .. ":" .. (state.revision + 1)
-  state.source, state.title = nextItem.source, nextItem.title
-  redis.call('DEL',base..':duration')
+  state.source, state.title, state.embed = nextItem.source, nextItem.title, nextItem.embed
+  state.livePaused = nil
+  state.liveHls, state.liveUrl = nextItem.liveHls, nextItem.liveUrl
+  redis.call('DEL',base..':duration',base..':hls:expires',base..':hls:offset')
   state.queueVersion = state.queueVersion + 1
   state.timeline = (state.timeline or 0) + 1
   resetBallot()
-  return playback(0, true)
+  if state.gathering then
+    for _,person in pairs(state.attendees or {}) do person.confirmed=false; person.device="loading" end
+  end
+  return playback(0, not state.liveHls and not state.gathering and autoplay ~= false and (not state.embed or state.embed == ''))
 end
 if state.mode == 'friends' then
   if op == 'leave' then
@@ -66,7 +84,117 @@ if state.mode == 'friends' then
     redis.call('EXPIRE', live, 30)
   end
 end
+local attendanceChanged = false
+if state.partySize or state.hostOnly then
+  local roster = state.attendees or {}
+  local leases, secrets = base..':attendance', base..':hostCandidates'
+  local function remove(id)
+    if roster[id] then
+      attendanceChanged=true; roster[id]=nil
+      if id==state.hostMember then state.claimAfter=now+20000 end
+    end
+    redis.call('ZREM',leases,id)
+    redis.call('HDEL',secrets,id)
+  end
+  for _,id in ipairs(redis.call('ZRANGEBYSCORE',leases,'-inf',now)) do remove(id) end
+  -- If Redis has expired the entire lease set, the persisted snapshot may still list old connections.
+  for id,_ in pairs(roster) do
+    if not redis.call('ZSCORE',leases,id) then remove(id) end
+  end
+  state.attendees=roster
+  if op=='leave' then remove(member) end
+  if op=='attend' then
+    if args.instance~=state.instance then return reply('conflict') end
+    if not roster[member] and redis.call('ZCARD',leases)>=64 then return reply('full') end
+    local prior=roster[member]
+    local confirmed=args.confirmed and (args.device=='ready' or args.device=='external')
+    if not prior or prior.name~=args.name or prior.confirmed~=confirmed or prior.device~=args.device then
+      roster[member]={name=args.name, confirmed=confirmed, device=args.device}
+      attendanceChanged=true
+    end
+    redis.call('ZADD',leases,now+20000,member)
+    redis.call('EXPIRE',leases,60)
+    if #ARGV[6]==36 then redis.call('HSET',secrets,member,ARGV[6]);redis.call('EXPIRE',secrets,60) end
+    if owner==ARGV[6] and (state.hostMember~=member or state.claimAfter) then
+      state.hostMember=member; state.claimAfter=nil; attendanceChanged=true
+    end
+    if state.deputyMember and redis.call('GET',base..':deputy')==ARGV[6] and state.deputyMember~=member then
+      state.deputyMember=member; attendanceChanged=true
+    end
+    if attendanceChanged then return commit(false) end
+    return reply('state')
+  end
+  local function clearDeputy()
+    redis.call('DEL',base..':deputy')
+    state.deputyMember=nil
+  end
+  local function transfer(target,credential)
+    redis.call('DEL','wr:bili:grant:'..state.room)
+    owner=credential; state.hostMember=target; state.claimAfter=nil
+    clearDeputy()
+    return commit(false)
+  end
+  if op=='claimHost' then
+    if member~=state.deputyMember or not roster[member] or redis.call('GET',base..':deputy')~=ARGV[6] then return reply('forbidden') end
+    if not state.claimAfter or now<state.claimAfter or roster[state.hostMember] then
+      if attendanceChanged then commit(false) end
+      return reply('hostPresent')
+    end
+    return transfer(member,ARGV[6])
+  end
+  if op=='startShow' or op=='handoff' or op=='nominateDeputy' or op=='cancelDeputy' then
+    if not owner or ARGV[6]~=owner then return reply('forbidden') end
+    if op=='cancelDeputy' then clearDeputy();return commit(false) end
+    if op=='handoff' or op=='nominateDeputy' then
+      local candidate=redis.call('HGET',secrets,args.target)
+      if not roster[args.target] or not candidate or candidate==owner then return reply('conflict') end
+      if op=='handoff' then return transfer(args.target,candidate) end
+      redis.call('SET',base..':deputy',candidate,'EX',86400)
+      state.deputyMember=args.target
+      return commit(false)
+    end
+    if not state.gathering or args.instance~=state.instance or state.source=='' then return reply('conflict') end
+    local count=0
+    for _,person in pairs(roster) do
+      count=count+1
+      if not person.confirmed then return reply('waiting') end
+    end
+    if count<state.partySize or not roster[member] then return reply('waiting') end
+    state.gathering=false
+    return playback(0,not state.liveHls and (not state.embed or state.embed==''))
+  end
+  if state.gathering and (op=='play' or op=='seek' or op=='replay' or op=='ended' or op=='voteSkip') then
+    return reply('waiting')
+  end
+elseif op=='startShow' or op=='attend' or op=='handoff' or op=='claimHost' or op=='nominateDeputy' or op=='cancelDeputy' then return reply('invalid') end
+-- Frame offset = program time minus server time of presentation. Comparing
+-- offsets compares pictures at one instant even when reports arrive apart.
+if state.liveHls and (op == 'sync' or op == 'leave') then
+  local expires, offsets = base..':hls:expires', base..':hls:offset'
+  for _,id in ipairs(redis.call('ZRANGEBYSCORE',expires,'-inf',now)) do
+    redis.call('ZREM',offsets,id)
+  end
+  redis.call('ZREMRANGEBYSCORE',expires,'-inf',now)
+  local sample = args.liveSample
+  if op == 'sync' and not state.gathering and not state.livePaused and version == state.version and sample and sample.instance == state.instance
+      and sample.frameAt >= now-1500 and sample.frameAt <= now+200 and sample.program > 0
+      and sample.program < 8640000000000000 then
+    redis.call('ZADD',offsets,sample.program-sample.frameAt,member)
+    redis.call('ZADD',expires,sample.frameAt+2500,member)
+    redis.call('EXPIRE',expires,4)
+    redis.call('EXPIRE',offsets,4)
+  else
+    redis.call('ZREM',offsets,member)
+    redis.call('ZREM',expires,member)
+  end
+  local top = redis.call('ZREVRANGE',offsets,0,0,'WITHSCORES')
+  if top[1] then
+    liveTarget = {member=top[1],program=now+tonumber(top[2]),at=now,
+      untilMs=tonumber(redis.call('ZSCORE',expires,top[1])),instance=state.instance}
+  end
+end
 if op == 'sync' and viewer ~= '' then
+  if redis.call('TTL',base)<3600 then redis.call('EXPIRE',base,86400);redis.call('EXPIRE',base..':deputy',86400) end
   redis.call('ZREMRANGEBYSCORE', viewers, '-inf', now)
   redis.call('ZADD', viewers, now + 20000, viewer)
   redis.call('EXPIRE', viewers, 30)
@@ -84,7 +212,7 @@ if op == 'sync' or op == 'ready' or op == 'leave' then
       return commit(true)
     end
   end
-  if expired then return commit(false) end
+  if expired or attendanceChanged then return commit(false) end
   return reply('state')
 end
 if op == 'invalid' then return reply('invalid') end
@@ -92,8 +220,9 @@ if op == 'enqueue' then
   local seen = base..':added:'..args.item
   if redis.call('EXISTS', seen) == 1 then return reply('state') end
   if #queue >= 24 then return reply('full') end
-  table.insert(queue, {id=args.item, source=args.source, title=args.title})
+  table.insert(queue, {id=args.item, source=args.source, title=args.title, embed=args.embed, liveHls=args.liveHls, liveUrl=args.liveUrl})
   redis.call('SET', seen, '1', 'EX', 86400)
+  if state.source == '' then return advance(1, false) end
   state.queueVersion = state.queueVersion + 1
   return commit(false)
 end
@@ -115,7 +244,20 @@ if op == 'voteSkip' then
   if state.ballot.count >= state.ballot.required then return advance(1) end
   return commit(false)
 end
-local authorized = not owner or ARGV[6] == owner
+local authorized = not state.hostOnly or not owner or ARGV[6] == owner
+if state.liveHls and (op == 'play' or op == 'pause') then
+  if not authorized then return reply('forbidden') end
+  if state.gathering then return reply('waiting') end
+  if version ~= state.version then return reply('conflict') end
+  local paused = op == 'pause'
+  if (state.livePaused == true) == paused then return reply('state') end
+  state.livePaused = paused or nil
+  redis.call('DEL',base..':hls:expires',base..':hls:offset')
+  return commit(true)
+end
+if (state.liveHls or state.source == '' or (state.embed and state.embed ~= '')) and (op == 'play' or op == 'pause' or op == 'seek' or op == 'replay' or op == 'ended' or op == 'duration') then
+  return reply('invalid')
+end
 if op == 'duration' then
   if not authorized then return reply('forbidden') end
   if args.instance ~= state.instance then return reply('conflict') end

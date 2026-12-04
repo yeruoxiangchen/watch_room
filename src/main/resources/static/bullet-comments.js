@@ -17,6 +17,7 @@ class RoomComments {
     this.frame = null;
     this.renderer = null;
     this.slots = [];
+    this.setupAppearance();
     this.draft = null;
     this.awaiting = false;
     try { this.toggle.checked = localStorage.getItem('watch:comments-visible') !== 'off'; } catch {}
@@ -48,6 +49,34 @@ class RoomComments {
     setInterval(() => this.drain(), 150);
   }
 
+  setupAppearance() {
+    const settings = [
+      ['speed', 1, '×'], ['size', 20, ' px'], ['opacity', 100, '%']
+    ];
+    const apply = (key, value, unit) => {
+      const input = document.getElementById('bullet-'+key);
+      input.value = value;
+      const next = Number(input.value);
+      if (key !== 'opacity' && this[key] !== next) this.clearLayer();
+      this[key] = next;
+      document.getElementById(key+'-value').textContent = next + unit;
+      if (key === 'opacity') this.layer.style.opacity = next/100;
+    };
+    for (const [key, initial, unit] of settings) {
+      const storage = 'watch:comments-'+key;
+      let saved;
+      try { saved = localStorage.getItem(storage); } catch {}
+      apply(key, saved ?? initial, unit);
+      document.getElementById('bullet-'+key).oninput = event => {
+        apply(key,event.target.value,unit);
+        try { localStorage.setItem(storage,event.target.value); } catch {}
+      };
+      window.addEventListener('storage', event => {
+        if (event.key === storage) apply(key,event.newValue ?? initial,unit);
+      });
+    }
+  }
+
   synchronize(timeline) {
     if (timeline !== this.timeline) {
       this.queue = this.queue.filter(item => item.timeline >= timeline);
@@ -68,14 +97,18 @@ class RoomComments {
   }
 
   mediaPosition() {
+    if (this.empty) return null;
+    if (this.live) return 0;
+    if (this.externalPosition) return this.externalPosition();
     if (this.video.error || this.video.seeking || this.video.readyState < 2) return null;
     if (this.video.requestVideoFrameCallback) return this.frame;
     return this.video.currentTime;
   }
 
   controls() {
-    this.button.disabled = this.timeline === null || this.awaiting || this.video.seeking ||
-      this.video.readyState < 2 || !!this.video.error || !this.input.value.trim();
+    this.button.disabled = this.timeline === null || this.awaiting || this.empty ||
+      (this.externalPosition && this.externalPosition()===null) ||
+      (!this.live && !this.externalPosition && (this.video.seeking || this.video.readyState < 2 || !!this.video.error)) || !this.input.value.trim();
   }
 
   submit() {
@@ -88,7 +121,7 @@ class RoomComments {
     if (!this.draft || this.draft.message.text !== text || this.draft.message.timeline !== this.timeline ||
         now - this.draft.at > 80000) {
       const id = roomUUID();
-      this.draft = {message: {op:'comment', id, text, position, timeline:this.timeline}, at:now};
+      this.draft = {message: {op:'comment', id, text, position, program:this.programTime?.(), timeline:this.timeline}, at:now};
     }
     this.awaiting = true;
     this.controls();
@@ -141,15 +174,22 @@ class RoomComments {
     this.queue = this.queue.filter(item => {
       if (now - item.received > 60000 || (this.timeline !== null && item.timeline < this.timeline)) return false;
       if (this.timeline !== item.timeline || frame === null || item.position > frame + 0.015) return true;
+      const program = this.programTime?.();
+      if (Number.isFinite(program) && Number.isFinite(item.program)) {
+        if (item.program > program+20) return true;
+        if (program-item.program > 3000) return false;
+      }
       if (frame - item.position > 3) return false;
-      const lanes = Math.floor((this.layer.clientHeight - 1) / 28);
+      const lineHeight = this.size + 8;
+      const duration = 5 / this.speed;
+      const lanes = Math.floor((this.layer.clientHeight - 1) / lineHeight);
       if (lanes <= this.slots.length || this.layer.clientWidth < 1) return false;
       // Recycle the live renderer after its last visible item exits, including under sustained traffic.
       if (this.renderer && this.renderer.comments.length >= 240) return false;
-      this.renderer ??= new Danmaku({container:this.layer, speed:this.layer.clientWidth / 5});
-      this.renderer.emit({text:item.text, mode:'rtl', style:{fontSize:'20px', fontWeight:'650',
-        lineHeight:'28px', color:'#fff', textShadow:'0 1px 3px #000, 1px 0 2px #000, -1px 0 2px #000'}});
-      this.slots.push(now + 5100);
+      this.renderer ??= new Danmaku({container:this.layer, speed:this.layer.clientWidth / duration});
+      this.renderer.emit({text:item.text, mode:'rtl', style:{fontSize:this.size+'px', fontWeight:'650',
+        lineHeight:lineHeight+'px', color:'#fff', textShadow:'0 1px 3px #000, 1px 0 2px #000, -1px 0 2px #000'}});
+      this.slots.push(now + duration*1000 + 100);
       return false;
     });
   }

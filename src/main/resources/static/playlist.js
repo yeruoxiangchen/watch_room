@@ -20,8 +20,12 @@ function roomViewerId() {
 }
 
 function mediaTitle(source) {
+  if (source === '/media/sintel.mp4') return 'Sintel · 预告片';
   if (source === '/media/demo.webm') return '同映演示短片';
   const url = new URL(source, location.href);
+  if (url.hostname === 'www.youtube.com' && url.searchParams.has('v')) return 'YouTube · '+url.searchParams.get('v');
+  if (url.hostname === "live.bilibili.com") return "B 站直播 · 房间 "+url.pathname.slice(1);
+  if (url.hostname === "www.bilibili.com") return "B 站 · "+url.pathname.split("/")[2]+(url.searchParams.has("p")?" · 第 "+url.searchParams.get("p")+" P":"");
   const filename = url.pathname.split('/').pop() || url.hostname;
   try { return decodeURIComponent(filename); } catch { return filename; }
 }
@@ -42,12 +46,38 @@ class RoomPlaylist {
       const source = this.source.value.trim();
       let title;
       try {
-        if (source !== '/media/demo.webm' && !/^https?:\/\//i.test(source)) throw Error();
+        validateSource(source);
         title = this.title.value.trim() || [...mediaTitle(source)].slice(0,80).join('');
-      } catch { this.status.textContent = '请输入可播放的 HTTP(S) 视频直链。'; return; }
-      if (this.draft?.source !== source || this.draft?.title !== title)
-        this.draft = {source,title,item:roomUUID()};
+      } catch (error) { this.status.textContent = error.message; return; }
+      const liveHls = document.getElementById('queue-live').checked;
+      if (liveHls && !isLivePlaylist(source)) {
+        this.status.textContent='HLS 直播需要 .m3u8 播放列表地址。'; return;
+      }
+      if (this.draft?.liveHls !== liveHls || this.draft?.source !== source || this.draft?.title !== title)
+        this.draft = {source,liveHls,title,item:roomUUID()};
       this.command('enqueue', this.draft);
+    };
+    this.file = document.getElementById('queue-file');
+    this.file.disabled = true;
+    this.file.onchange = async () => {
+      const file = this.file.files[0];
+      if (!file) return;
+      this.uploading = true;
+      this.draw(this.state,this.canEdit,this.online);
+      let uploaded = false;
+      try {
+        document.getElementById("queue-live").checked=false;
+        this.source.value = await uploadVideo(file,this.status);
+        if (!this.title.value.trim()) this.title.value = [...file.name].slice(0,80).join('');
+        uploaded = true;
+      } catch (error) { this.status.textContent = error.message; }
+      finally {
+        this.file.value = '';
+        this.uploading = false;
+        this.draw(this.state,this.canEdit,this.online);
+      }
+      if (uploaded && this.online) this.form.requestSubmit();
+      else if (uploaded) this.status.textContent = '视频已上传，重连后点击加入片单。';
     };
     this.next.onclick = () => this.command('next');
     this.vote.onclick = () => this.command('voteSkip');
@@ -70,7 +100,7 @@ class RoomPlaylist {
     if (msg.type === 'state') {
       this.status.textContent = op === 'voteSkip' ? '投票已处理。' : '片单已更新。';
       if (op === 'enqueue') {
-        this.source.value = ''; this.title.value = ''; this.draft = null;
+        document.getElementById('queue-live').checked=false; this.source.value = ''; this.title.value = ''; this.draft = null;
       }
     } else {
       this.status.textContent = ({forbidden:'仅主持人可管理片单。', full:'待播影片已满（24 部）。',
@@ -87,17 +117,17 @@ class RoomPlaylist {
   }
 
   draw(state, canEdit, online) {
-    const disabled = !online || !!this.pending;
+    const disabled = !online || !!this.pending || !!this.uploading;
     const items = state.queue || [];
     this.state = state;
     this.canEdit = canEdit;
     this.online = online;
-    const key = [state.instance,state.queueVersion,canEdit,disabled].join('/');
+    const key = [state.instance,state.queueVersion,state.gathering,canEdit,disabled].join('/');
     if (key !== this.drawKey) {
       this.drawKey = key;
-      document.getElementById('now-playing').textContent = '正在播放 · ' + (state.title || mediaTitle(state.source));
-      this.form.querySelector('button').disabled = disabled;
-      this.source.disabled = this.title.disabled = !!this.pending;
+      document.getElementById('now-playing').textContent = state.source ? '当前影片 · ' + (state.title || mediaTitle(state.source)) : '还未选片';
+      this.file.disabled = this.form.querySelector('button').disabled = disabled;
+      this.source.disabled = this.title.disabled = disabled;
       this.list.replaceChildren();
       items.forEach((item,index) => {
         const row = document.createElement('li');
@@ -118,7 +148,8 @@ class RoomPlaylist {
       });
       document.getElementById('queue-empty').hidden = !!items.length;
       this.next.hidden = !canEdit;
-      this.next.disabled = this.vote.disabled = disabled || !items.length;
+      this.next.disabled = disabled || !items.length;
+      this.vote.disabled = this.next.disabled || !!state.gathering;
     }
     const ballot = state.ballot;
     document.getElementById('queue-ballot').textContent = ballot ? '已投 ' + ballot.count + ' / 需要 ' + ballot.required + ' 票' : '';

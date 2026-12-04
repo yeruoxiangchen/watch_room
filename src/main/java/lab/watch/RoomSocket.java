@@ -30,16 +30,21 @@ import org.springframework.web.socket.handler.*;
 class RoomSocket extends TextWebSocketHandler {
     private static final Logger LOG = LoggerFactory.getLogger(RoomSocket.class);
     private static final Set<String> OPS = Set.of("sync", "play", "pause", "seek", "replay", "ready");
-    private static final Set<String> PLAYLIST = Set.of("enqueue","moveUp","moveDown","removeItem","playItem","next","voteSkip","ended","duration");
+    private static final Set<String> PLAYLIST = Set.of("attend","startShow","handoff","nominateDeputy","cancelDeputy","claimHost","enqueue","moveUp","moveDown","removeItem","playItem","next","voteSkip","ended","duration");
     private final ConcurrentMap<String, Feed> feeds = new ConcurrentHashMap<>();
     private final ScheduledThreadPoolExecutor cleanup = new ScheduledThreadPoolExecutor(1);
     private final Rooms rooms;
+    private final RoomVoice voice;
     private final ObjectMapper json;
     private final RedissonClient redis;
     private final String node;
     private final ExecutorService writes = Executors.newFixedThreadPool(2);
 
-    RoomSocket(Rooms rooms, ObjectMapper json, RedissonClient redis, @Value("${watch.node:local}") String node) {
+    private final PlaybackMetrics mediaMetrics;
+
+    RoomSocket(PlaybackMetrics mediaMetrics,RoomVoice voice, Rooms rooms, ObjectMapper json, RedissonClient redis, @Value("${watch.node:local}") String node) {
+        this.mediaMetrics=mediaMetrics;
+        this.voice = voice;
         this.node = node;
         this.rooms = rooms;
         this.json = json;
@@ -59,6 +64,14 @@ class RoomSocket extends TextWebSocketHandler {
                     JsonNode event = json.readTree(body);
                     if ("comment".equals(event.path("type").asText())) {
                         members.values().forEach(out -> out.comment(body));
+                        return;
+                    }
+                    String type = event.path("type").asText();
+                    if (type.startsWith("voice_")) {
+                        String sender = event.path("from").asText();
+                        members.forEach((id,out) -> {
+                            if (!id.equals(sender)) out.voice(body,type.equals("voice_roster"));
+                        });
                         return;
                     }
                     var state = event.path("state");
@@ -96,6 +109,7 @@ class RoomSocket extends TextWebSocketHandler {
             }
         });
         session.getAttributes().put("room", room);
+        session.getAttributes().put("member",UUID.randomUUID().toString());
         session.getAttributes().put("writer", writer);
         // Register before reading so an update between snapshot and subscribe cannot be lost.
         feeds.compute(room, (key, feed) -> {
@@ -113,6 +127,7 @@ class RoomSocket extends TextWebSocketHandler {
         catch (IOException e) { session.close(CloseStatus.BAD_DATA); return; }
         String op = input == null ? "" : input.path("op").asText();
         var writer = (SessionOutbox) session.getAttributes().get("writer");
+        if (op.startsWith("voice_")) { voice.handle(session,input); return; }
         if ("sync".equals(op) && input.path("comments").asBoolean(false)) writer.enableComments();
         if ("comment".equals(op)) {
             writer.enableComments();
@@ -128,6 +143,15 @@ class RoomSocket extends TextWebSocketHandler {
             if (Rooms.uuid(viewer)) session.getAttributes().putIfAbsent("viewer",viewer);
         }
         ObjectNode args = null;
+        if ("sync".equals(op) && input.path("mediaStats").isObject()) {args=json.createObjectNode();args.set("mediaStats",input.get("mediaStats"));}
+        if ("sync".equals(op) && input.path("liveSample").isObject()) {
+            if (args == null) args = json.createObjectNode();
+            var sample = input.path("liveSample");
+            var values = args.putObject("liveSample");
+            values.put("instance", sample.path("instance").asText(""));
+            values.put("frameAt", sample.path("frameAt").asLong());
+            values.put("program", sample.path("program").asLong());
+        }
         if (PLAYLIST.contains(op)) {
             args = rooms.playlistArgs(op, input);
             if (args == null) op = "invalid";
@@ -142,14 +166,16 @@ class RoomSocket extends TextWebSocketHandler {
     }
 
     private void respond(WebSocketSession session, String op, long version, double pos, String request, String token, ObjectNode args) throws Exception {
-        ObjectNode reply = (ObjectNode) rooms.execute((String) session.getAttributes().get("room"), op, version, pos, session.getId(), token,
+        ObjectNode reply = (ObjectNode) rooms.execute((String) session.getAttributes().get("room"), op, version, pos, (String)session.getAttributes().get("member"), token,
             (String) session.getAttributes().getOrDefault("viewer",""), args);
         if (!op.equals("sync") && !op.equals("ready")) {
             LOG.debug("room={} node={} op={} expectedVersion={} result={} resultingVersion={}",
                 session.getAttributes().get("room"), node, op, version, reply.path("type").asText(),
                 reply.path("state").path("version").asLong());
         }
-        reply.put("node", node);
+        if ("sync".equals(op))mediaMetrics.heartbeat((String)session.getAttributes().get("member"),
+            args==null?null:args.get("mediaStats"),reply.path("state"),session.getAttributes());
+        reply.put("node", node).put("member",(String)session.getAttributes().get("member"));
         if (!request.isEmpty()) reply.put("request", request);
         ((SessionOutbox) session.getAttributes().get("writer")).reply(reply.toString(),
             "missing".equals(reply.path("type").asText()));
@@ -158,7 +184,8 @@ class RoomSocket extends TextWebSocketHandler {
     @Override public void afterConnectionClosed(WebSocketSession session, CloseStatus status) throws Exception {
         String room = (String) session.getAttributes().get("room");
         var writer = (SessionOutbox) session.getAttributes().get("writer");
-        if (writer != null) writer.clear();
+        mediaMetrics.leave((String)session.getAttributes().get("member"));
+        if (writer != null) { writer.clear(); voice.leave(session); }
         if (room == null) return;
         feeds.computeIfPresent(room, (key, feed) -> {
             feed.members.remove(session.getId());
@@ -171,6 +198,6 @@ class RoomSocket extends TextWebSocketHandler {
             }
             return feed;
         });
-        rooms.execute(room, "leave", 0, 0, session.getId(), "", "", null);
+        rooms.execute(room, "leave", 0, 0, (String)session.getAttributes().get("member"), "", "", null);
     }
 }

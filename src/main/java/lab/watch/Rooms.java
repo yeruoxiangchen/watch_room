@@ -3,7 +3,6 @@ package lab.watch;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -24,7 +23,10 @@ class Rooms {
 
     private final String commentScript;
 
-    Rooms(RedissonClient redis, ObjectMapper json) throws Exception {
+    private final UploadRetention uploads;
+
+    Rooms(RedissonClient redis, ObjectMapper json, UploadRetention uploads) throws Exception {
+        this.uploads = uploads;
         this.redis = redis;
         this.json = json;
         script = loadScript("room.lua");
@@ -43,34 +45,55 @@ class Rooms {
         redis.getBucket("watch:v1:health", StringCodec.INSTANCE).isExists();
     }
 
-    record Create(String source, String mode, boolean hostOnly) {}
+    record Create(String source, String mode, boolean hostOnly, String title, String name, boolean empty, int partySize, boolean liveHls) {}
 
     @PostMapping("/api/rooms")
     ObjectNode create(@RequestBody Create input) throws Exception {
         String source = input.source() == null ? "" : input.source().strip();
-        if (source.isEmpty()) source = "/media/demo.webm";
-        if (!source.equals("/media/demo.webm") && !isPublicFormat(source))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请输入 HTTP(S) 视频直链");
+        if (source.isEmpty() && !input.empty()) source = "/media/demo.webm";
+        MediaSource media;
+        try { media = source.isEmpty() ? new MediaSource("","") : MediaSource.parse(source); }
+        catch (IllegalArgumentException e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST,e.getMessage()); }
+        if (input.liveHls() && !media.isPlaylist())
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "HLS 直播需要 m3u8 播放列表地址");
         String mode = input.mode() == null ? "screening" : input.mode();
         if (!List.of("friends", "screening").contains(mode))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "未知观影模式");
         String id = UUID.randomUUID().toString();
-        var state = json.createObjectNode().put("room", id).put("source", source)
+        var state = json.createObjectNode().put("room", id).put("source",media.url()).put("embed",media.embed())
             .put("mode",mode).put("hostOnly",input.hostOnly()).put("playing", false).put("position", 0).put("at", 0).put("version", 1);
-        String token = input.hostOnly() ? UUID.randomUUID().toString() : "";
-        if (input.hostOnly()) state.put("_owner", token);
-        redis.getBucket(key(id), StringCodec.INSTANCE).set(state.toString(), Duration.ofDays(1));
+        if (input.liveHls() || media.liveUrl() != null) state.put("liveHls",true);
+        if (media.liveUrl() != null) state.put("liveUrl",media.liveUrl());
+        String name = input.name()==null ? "" : input.name().strip();
+        if (name.codePointCount(0,name.length())>40) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"房名最多 40 字");
+        if (!name.isEmpty()) state.put("name",name);
+        String title = input.title()==null ? "" : input.title().strip();
+        if (title.codePointCount(0,title.length())>80) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"片名最多 80 字");
+        if (!title.isEmpty()) state.put("title",title);
+        if (input.partySize()<0 || input.partySize()>32)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"约定人数最多 32");
+        if (input.partySize()>0) state.put("partySize",input.partySize()).put("gathering",true);
+        String token = UUID.randomUUID().toString();
+        if (!token.isEmpty()) state.put("_owner", token);
+        boolean saved=uploads.attach(media.url(),()->{
+            redis.getBucket(key(id), StringCodec.INSTANCE).set(state.toString(), Duration.ofDays(1));
+            return true;
+        },false);
+        if(!saved)throw new ResponseStatusException(HttpStatus.GONE,"文件已过期，请重新上传");
         state.remove("_owner");
-        if (input.hostOnly()) state.put("controlToken", token);
+        if (!token.isEmpty()) state.put("controlToken", token);
         return state;
     }
 
-    private static boolean isPublicFormat(String url) {
-        try {
-            URI uri = URI.create(url);
-            return url.length() <= 2048 && ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
-                && uri.getHost() != null && uri.getUserInfo() == null;
-        } catch (IllegalArgumentException e) { return false; }
+    @GetMapping("/api/rooms/{id}/preview")
+    ObjectNode preview(@PathVariable("id") String id) throws Exception {
+        String raw = uuid(id) ? (String)redis.getBucket(key(id),StringCodec.INSTANCE).get() : null;
+        if (raw==null) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        var state=json.readTree(raw);
+        var preview=json.createObjectNode();
+        for (String field : List.of("name","title","partySize","gathering","source"))
+            if (state.has(field)) preview.set(field,state.get(field));
+        return preview;
     }
 
     private String key(String id) { return "watch:v1:room:" + id; }
@@ -90,7 +113,7 @@ class Rooms {
             return "invalid";
         return redis.getScript(StringCodec.INSTANCE).eval(RScript.Mode.READ_WRITE, commentScript,
             RScript.ReturnType.VALUE, List.of(key(room)), id, text, Double.toString(pos),
-            timeline.asText(), member, channel(room));
+            timeline.asText(), member, channel(room), Long.toString(input.path("program").asLong(0)));
     }
 
     static boolean uuid(String value) {
@@ -102,13 +125,32 @@ class Rooms {
         var args = json.createObjectNode();
         String item = input.path("item").asText("");
         switch (op) {
+            case "attend" -> {
+                String name=input.path("name").asText("").strip();
+                String device=input.path("device").asText("");
+                if (name.isBlank() || name.codePointCount(0,name.length())>24 || name.codePoints().anyMatch(Character::isISOControl)
+                    || !List.of("empty","loading","ready","failed","external").contains(device)) return null;
+                args.put("name",name).put("device",device).put("confirmed",input.path("confirmed").asBoolean(false));
+            }
+            case "handoff", "nominateDeputy" -> {
+                String target=input.path("target").asText("");
+                if (!uuid(target)) return null;
+                args.put("target",target);
+            }
             case "enqueue" -> {
                 String source = input.path("source").asText("").strip();
                 String title = input.path("title").asText("").strip();
-                if (!uuid(item) || !(source.equals("/media/demo.webm") || isPublicFormat(source))
+                MediaSource media;
+                try { media = MediaSource.parse(source); } catch (IllegalArgumentException e) { return null; }
+                if (!uuid(item)
                     || title.isEmpty() || title.codePointCount(0,title.length()) > 80
                     || title.codePoints().anyMatch(Character::isISOControl)) return null;
-                args.put("source",source).put("title",title).put("item",item);
+                if (input.path("liveHls").asBoolean(false) || media.liveUrl() != null) {
+                    if (!media.isPlaylist()) return null;
+                    args.put("liveHls",true);
+                }
+                if (media.liveUrl() != null) args.put("liveUrl",media.liveUrl());
+                args.put("source",media.url()).put("embed",media.embed()).put("title",title).put("item",item);
             }
             case "moveUp", "moveDown", "removeItem", "playItem" -> {
                 if (!uuid(item)) return null;
@@ -126,9 +168,14 @@ class Rooms {
     }
 
     JsonNode execute(String room, String op, long version, double position, String member, String token, String viewer, ObjectNode args) throws Exception {
-        String message = redis.getScript(StringCodec.INSTANCE).eval(RScript.Mode.READ_WRITE, script,
-            RScript.ReturnType.VALUE, List.of(key(room)), op, Long.toString(version),
-            Double.toString(position), channel(room), member, token, viewer, args == null ? "{}" : args.toString());
-        return json.readTree(message);
+        var command = (java.util.concurrent.Callable<JsonNode>)()->{
+            String message = redis.getScript(StringCodec.INSTANCE).eval(RScript.Mode.READ_WRITE, script,
+                RScript.ReturnType.VALUE, List.of(key(room)), op, Long.toString(version),
+                Double.toString(position), channel(room), member, token, viewer, args == null ? "{}" : args.toString());
+            return json.readTree(message);
+        };
+        if (!op.equals("enqueue"))return command.call();
+        JsonNode result=uploads.attach(args.path("source").asText(),command,null);
+        return result!=null?result:execute(room,"invalid",version,position,member,token,viewer,null);
     }
 }

@@ -33,6 +33,9 @@ async def test():
         for page in pages:
             page.on("pageerror", lambda error: errors.append(str(error)))
         await host.goto(a)
+        await host.locator('input[name=start][value=link]').check()
+        await host.locator('#source').fill('/media/demo.webm')
+        await host.locator('#gather').uncheck()
         await host.locator("#create button").click()
         await host.wait_for_url("**/?room=*")
         invitation = "?" + urlsplit(host.url).query

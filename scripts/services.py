@@ -1,7 +1,11 @@
 """Start and stop only the local demo processes identified by PID + Linux start time."""
+import ipaddress
 import json
 import os
 import shutil
+import base64
+import secrets
+import re
 import signal
 import socket
 import subprocess
@@ -70,6 +74,33 @@ if action == "start":
     if not os.access(proxy, os.X_OK):
         raise SystemExit("Install HAProxy or run bash scripts/setup_proxy.sh before start")
     template = (Path(__file__).resolve().parents[1] / "config/haproxy.cfg.in").read_text()
+    stored_lan = data / "campus-address"
+    lan = os.getenv("WATCH_LAN_IP", stored_lan.read_text().strip() if stored_lan.exists() else "")
+    extra = ""
+    if lan:
+        addr = ipaddress.IPv4Address(lan)
+        if not any(addr in ipaddress.ip_network(cidr) for cidr in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")):
+            raise ValueError("WATCH_LAN_IP must be a private IPv4 interface address")
+        extra = f"    bind {addr}:{public}"
+    tls = ""
+    pem = data / "tls/gateway.pem"
+    if lan and pem.is_file():
+        https = int(os.getenv("WATCH_TLS_PORT", str(public+3)))
+        if https in (rp,public,*ports): raise ValueError("WATCH_TLS_PORT must be a distinct port")
+        configured = data / "tls/public-host"
+        host = os.getenv("WATCH_TLS_HOST",configured.read_text().strip() if configured.exists() else "")
+        if host:
+            if not re.fullmatch(r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}",host):
+                raise ValueError("Invalid campus TLS hostname")
+            checked=subprocess.check_output(["openssl","x509","-in",str(pem),"-noout","-checkhost",host],text=True)
+            if "does match certificate" not in checked:
+                raise ValueError("Campus TLS hostname must match gateway.pem")
+        else:
+            host=str(addr)
+        tls = f"    bind {addr}:{https} ssl crt {pem}\n    http-request redirect location https://{host}:{https}/?%[query] code 302 if {{ path /voice-secure }}"
+        if host!=str(addr):
+            tls+=f"\n    http-request redirect prefix https://{host}:{https} code 302 if !{{ ssl_fc }} {{ dst {addr} }}"
+    template = template.replace("@LAN_BIND@",extra).replace("@TLS_BIND@",tls)
     proxy_config.write_text(template.replace("@PUBLIC@", str(public)).replace("@A@", str(ports[0])).replace("@B@", str(ports[1])))
 if action == "stop":
     for name in reversed(services):
@@ -92,6 +123,12 @@ elif action == "start":
                 probe.bind(("127.0.0.1", port))
             with (data / "logs" / (name + ".log")).open("ab") as log:
                 env = os.environ.copy()
+                if name in ("node-a", "node-b"):
+                    key_file = data / "run" / "bili-session.key"
+                    if not key_file.exists():
+                        with os.fdopen(os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as key:
+                            key.write(secrets.token_bytes(32))
+                    env["WATCH_BILI_KEY"] = base64.b64encode(key_file.read_bytes()).decode()
                 if name == "gateway" and Path(proxy).is_relative_to(proxy_root):
                     lib = str(proxy_root / "usr/lib" / sysconfig.get_config_var("MULTIARCH"))
                     env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [lib, env.get("LD_LIBRARY_PATH")]))
