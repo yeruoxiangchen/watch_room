@@ -17,6 +17,13 @@ class RoomComments {
     this.frame = null;
     this.renderer = null;
     this.slots = [];
+    this.feed=document.getElementById('discussion-feed');
+    this.feedRows=new Map();
+    this.chatInput=document.getElementById('chat-text');
+    this.chatButton=document.getElementById('chat-send');
+    this.chatStatus=document.getElementById('chat-status');
+    this.chatInput.oninput=()=>this.controls();
+    document.getElementById('chat-form').onsubmit=e=>{e.preventDefault();this.sendChat();};
     this.setupAppearance();
     this.draft = null;
     this.awaiting = false;
@@ -77,6 +84,41 @@ class RoomComments {
     }
   }
 
+  addToFeed(event) {
+    if(!event?.id || this.feedRows.has(event.id))return;
+    const stick=this.feed.scrollHeight-this.feed.scrollTop-this.feed.clientHeight<32;
+    const row=document.createElement('div'), author=document.createElement('strong');
+    const time=document.createElement('time'), text=document.createElement('p');
+    row.className='message-row';row.dataset.created=event.created;
+    author.textContent=event.author || '观众';
+    time.textContent=(event.kind==='chat'?'':'弹幕 · ')+new Date(event.created).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
+    text.textContent=event.text;
+    row.append(author,time,text);
+    document.getElementById('feed-empty').hidden=true;
+    const later=Array.from(this.feed.children).find(el=>Number(el.dataset.created)>event.created);
+    this.feed.insertBefore(row,later || null);
+    this.feedRows.set(event.id,row);row.dataset.id=event.id;
+    if(this.feedRows.size>100) {
+      const oldest=this.feed.querySelector('.message-row');
+      this.feedRows.delete(oldest.dataset.id);oldest.remove();
+    }
+    if(stick)this.feed.scrollTop=this.feed.scrollHeight;
+  }
+  async loadHistory() {
+    try {
+      const r=await fetch('/api/rooms/'+room+'/comments',{cache:'no-store'});
+      if(r.ok)for(const event of await r.json())this.addToFeed(event);
+    } catch { /* Live events continue during a history request failure. */ }
+  }
+  sendChat() {
+    const text=this.chatInput.value.trim();
+    if(!text || this.timeline===null || this.chatPending)return;
+    if(!this.chatDraft || this.chatDraft.text!==text)
+      this.chatDraft={op:'chat',id:roomUUID(),text,position:0,timeline:this.timeline};
+    this.chatPending=true;this.controls();this.chatStatus.textContent='发送中…';
+    this.transmit(this.chatDraft);
+    this.chatTimer=setTimeout(()=>{this.chatPending=false;this.chatStatus.textContent='发送结果待确认，可重试。';this.controls();},4500);
+  }
   synchronize(timeline) {
     if (timeline !== this.timeline) {
       this.queue = this.queue.filter(item => item.timeline >= timeline);
@@ -87,6 +129,9 @@ class RoomComments {
   }
 
   disconnect() {
+    clearTimeout(this.chatTimer);
+    if(this.chatPending)this.chatStatus.textContent='连接中断，重连后可重试。';
+    this.chatPending=false;
     if (this.awaiting) this.status.textContent = '发送结果待确认，重连后可重试。';
     clearTimeout(this.ackTimer);
     this.awaiting = false;
@@ -106,6 +151,7 @@ class RoomComments {
   }
 
   controls() {
+    this.chatButton.disabled=this.timeline===null || this.chatPending || !this.chatInput.value.trim();
     this.button.disabled = this.timeline === null || this.awaiting || this.empty ||
       (this.externalPosition && this.externalPosition()===null) ||
       (!this.live && !this.externalPosition && (this.video.seeking || this.video.readyState < 2 || !!this.video.error)) || !this.input.value.trim();
@@ -135,6 +181,13 @@ class RoomComments {
   }
 
   acknowledge({id, result}) {
+    if(this.chatDraft?.id===id) {
+      clearTimeout(this.chatTimer);this.chatPending=false;
+      const ok=result==='accepted' || result==='duplicate';
+      if(ok && this.chatInput.value.trim()===this.chatDraft.text)this.chatInput.value='';
+      this.chatStatus.textContent=ok?'已发送':result==='limited'?'发送较频繁，稍后再试。':'发送失败，请重试。';
+      this.chatDraft=null;this.controls();return;
+    }
     if (this.draft?.message.id !== id) return;
     clearTimeout(this.ackTimer);
     this.awaiting = false;
@@ -152,6 +205,8 @@ class RoomComments {
   }
 
   receive(event) {
+    this.addToFeed(event);
+    if(event.kind==='chat')return;
     if (!this.toggle.checked || document.hidden || this.seen.has(event.id)) return;
     this.seen.add(event.id);
     if (this.seen.size > 1024) this.seen.delete(this.seen.values().next().value);

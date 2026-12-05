@@ -60,7 +60,7 @@ with sync_playwright() as p:
     host.locator("#toggle").click()
     friend.wait_for_function("!film.paused && film.currentTime > .15")
     assert other.locator("#film").evaluate("v => v.paused")
-    host.locator("#bullet-settings summary").click()
+    host.locator("#playback-settings > summary").click()
     for key, value in [("speed", "1.5"), ("size", "26"), ("opacity", "55")]:
         host.locator("#bullet-"+key).fill(value)
     host.reload()

@@ -5,6 +5,26 @@ class RoomBilibili {
     this.generation = 0;
     this.external = false;
     this.pollEpoch = 0;
+    // Native HLS exposes decoded dimensions but no per-fragment statistics.
+    const onFrameSize=()=>{
+      if(live.instance===this.instance && film.readyState>=2 && (!live.player || this.playingFragment))
+        this.showLiveQuality(this.playingFragment);
+    };
+    film.addEventListener('loadeddata',onFrameSize);
+    film.addEventListener('resize',onFrameSize);
+    $('quality-check').onclick=async()=>{
+      const button=$('quality-check'), result=$('quality-result');
+      const generation=this.generation;
+      button.disabled=true;
+      result.textContent='正在比较各档同一节目时间的分片…';
+      try {
+        const summary=await compareLiveQualities(this.options,o=>
+          this.endpoint('/index.m3u8',{quality:o.quality,codec:o.codec}));
+        if(generation===this.generation)result.textContent=summary;
+      } catch(error) {
+        if(generation===this.generation)result.textContent='这次未能比对：'+error.message;
+      } finally {if(generation===this.generation)button.disabled=false;}
+    };
     $('bili-source').onchange = () => this.reload();
     $('bili-share').onchange = async () => {
       const box=$('bili-share');box.disabled=true;
@@ -27,6 +47,17 @@ class RoomBilibili {
     };
     $('bili-login-close').onclick = () => $('bili-dialog').close();
     $('bili-dialog').addEventListener('close', () => { this.pollEpoch++; $('bili-code').removeAttribute('src'); });
+  }
+  showLiveQuality(frag) {
+    const opt=this.selectedLive;
+    if(!opt || !this.base || this.external || !film.videoWidth || !film.videoHeight)return;
+    const field=$('live-quality-info');
+    const parts=[opt.label,'当前画面 '+film.videoWidth+' × '+film.videoHeight];
+    if(frag?.stats.loaded>0 && frag.duration>0)
+      parts.push('当前分片 '+(frag.stats.loaded*8/frag.duration/1e6).toFixed(2)+' Mbps');
+    if(this.options.length===1)parts.push('此播放身份仅有一档');
+    field.textContent=parts.join(' · ');
+    field.hidden=false;
   }
   async account(action) {
     const r=await fetch('/api/bilibili/account'+(action?'/'+action:''), action ?
@@ -60,19 +91,23 @@ class RoomBilibili {
     } catch {if(epoch===this.pollEpoch)status.textContent='暂时无法连接登录服务，请关闭后重试。';}
   }
   close() {
+    document.getElementById('theater').classList.remove('bili-live');
     this.generation++;
     this.closeExternal();
     clearInterval(this.shareTimer);
     $('bili-source').value='self';
     $('bili-source-label').hidden=true;
     $('bili-share-label').hidden=true;
-    this.dash?.reset();this.dash=null;this.base=null;this.options=[];
-    $('bili-tools').hidden=true;
+    this.playingFragment=null;
+    this.selectedLive=null;this.dash?.reset();this.dash=null;this.base=null;this.options=[];
+    $('quality-check').hidden=true;$('quality-result').textContent='';$('bili-share-note').textContent='';
+    $('bili-tools').hidden=true; $('live-quality-info').hidden=true;
     if($('bili-dialog').open)$('bili-dialog').close();
   }
   open(source,instance) {
     const url=new URL(source,location.origin);
     this.isLive=url.hostname==='live.bilibili.com';
+    document.getElementById('theater').classList.toggle('bili-live',this.isLive);
     this.instance=instance;
     this.base=this.isLive ? '/api/bilibili/live/'+url.pathname.split('/')[1] :
       '/api/bilibili/'+url.pathname.split('/')[2]+'/'+(url.searchParams.get('p')||'1');
@@ -82,12 +117,15 @@ class RoomBilibili {
   }
   async refreshShare() {
     const instance=this.instance, generation=this.generation;
-    const response=await fetch('/api/bilibili/account/share/'+room,{cache:'no-store'});
+    const response=await fetch('/api/bilibili/account/share/'+room,{cache:'no-store',headers:{'X-Watch-Host':party.secret}});
     if(!response.ok)return;
     const data=await response.json();
     if(!this.base || generation!==this.generation || instance!==data.instance)return;
     $('bili-source-label').hidden=!data.enabled;
-    $('bili-share-label').hidden=!isHost() || (!this.bound && !data.enabled);
+    $('bili-share-label').hidden=!data.canManage || (!this.bound && !data.enabled);
+    $('bili-share-note').textContent=data.canManage?
+      (this.bound || data.enabled?'':'绑定 B 站账号后可共享片源'):
+      '房主片源共享'+(data.enabled?'已开启':'已关闭')+' · 本页没有房主管理权限';
     $('bili-share').checked=data.enabled;
     if(!data.enabled && $('bili-source').value==='host'){
       $('bili-source').value='self';
@@ -118,12 +156,16 @@ class RoomBilibili {
     }
     $('time').textContent=state.gathering?'等待开场':state.livePaused?'全房已暂停':'平台直播 · 无节目时间';
   }
-  async reload() {
+  async reload(preferredKey) {
+    this.playingFragment=null;
+    this.selectedLive=null;
     const base=this.base, generation=++this.generation;
     if(!base)return;
-    const select=$('bili-quality');select.disabled=true;select.replaceChildren();
+    $('quality-check').hidden=true;$('quality-result').textContent='';
+    const select=$('bili-quality');select.disabled=true;select.replaceChildren();select.parentElement.hidden=true;
     this.dash?.reset();this.dash=null;
     this.closeExternal();
+    $('live-quality-info').hidden=true;
     if(this.isLive) live.close();
     film.pause();film.removeAttribute('src');film.load();
     $('bili-account-status').textContent='正在查询可播画质…';
@@ -147,20 +189,33 @@ class RoomBilibili {
         this.alignExternal();party.attend();controls();return;
       }
       if(!response.ok)throw Error(response.status===409?'直播间尚未开播':'未取得兼容线路，请重试或打开原站');
+      const playback=response.headers.get('X-Watch-Playback-Identity');
+      if(playback==='host' || (!this.isLive && $('bili-source').value==='host'))
+        $('bili-account-status').textContent='播放身份 · 房主授权的 B 站账号';
+      else if(playback==='guest')
+        $('bili-account-status').textContent=account.expired?'B 站绑定已过期 · 游客播放':'播放身份 · B 站游客';
+      else if(playback==='self')
+        $('bili-account-status').textContent='播放身份 · 我的 B 站账号 '+account.name;
       const rows=await response.json();
       if(generation!==this.generation)return;
       const supported=r=>window.MediaSource?.isTypeSupported(r.mime+'; codecs="'+r.codecs+'"');
       this.audio=rows.filter(r=>r.mime==='audio/mp4' && supported(r)).sort((a,b)=>b.bandwidth-a.bandwidth)[0];
       const mp4Labels={16:'360P',32:'480P',64:'720P',80:'1080P',112:'1080P+'};
-      this.options=this.isLive?rows.filter(r=>r.codec==='avc' || film.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"'))
-        .map(r=>({...r,key:r.quality+'-'+r.codec,label:r.label+' · '+r.codec.toUpperCase()})):
+      const qualities=new Map();
+      if(this.isLive) for(const route of rows) {
+        if(route.codec==='avc' || (!qualities.has(route.quality) && film.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"')))
+          qualities.set(route.quality,{...route,key:String(route.quality)});
+      }
+      this.options=this.isLive?[...qualities.values()].sort((a,b)=>b.quality-a.quality):
         rows.filter(r=>r.key==='mp4' || (this.audio && r.mime==='video/mp4' && supported(r)))
             .sort((a,b)=>b.quality-a.quality || Number(b.key==='mp4')-Number(a.key==='mp4') || b.bandwidth-a.bandwidth)
             .map(r=>({...r,label:r.key==='mp4'?(mp4Labels[r.quality]||r.quality)+' · MP4':r.label+' · '+r.codecs.split('.')[0]}));
       if(!this.options.length)throw Error('当前设备没有可解码的音视频组合');
       for(const o of this.options)select.add(new Option(o.label,o.key));
       select.disabled=this.options.length<2;
-      this.select(this.options[0].key);
+      select.parentElement.hidden=this.isLive && select.disabled;
+      select.value=this.options.some(option=>option.key===preferredKey)?preferredKey:this.options[0].key;
+      this.select(select.value);
     } catch(e) {
       if(generation!==this.generation)return;
       $('bili-account-status').textContent=e.message;
@@ -171,6 +226,7 @@ class RoomBilibili {
       }
     }
   }
+  retry() {return this.reload(this.selectedLive?.key);}
   async select(key) {
     if(!this.base)return;
     const opt=this.options.find(o=>o.key===key);if(!opt)return;
@@ -178,7 +234,17 @@ class RoomBilibili {
     this.dash?.reset();this.dash=null;
     $('bili-help').hidden=true;
     if(this.isLive){
-      live.open(this.endpoint('/index.m3u8',{quality:opt.quality,codec:opt.codec}),this.instance);
+      $('live-quality-info').hidden=false;
+      $('live-quality-info').textContent='正在加载'+opt.label+'…';
+      $('quality-check').hidden=this.options.length<2;
+      $('quality-check').disabled=false;$('quality-result').textContent='';
+      this.selectedLive=opt;
+      this.playingFragment=null;
+      live.open(this.endpoint('/index.m3u8',{quality:opt.quality,codec:opt.codec}),this.instance,frag=>{
+        if(this.generation!==generation)return;
+        this.playingFragment=frag;
+        this.showLiveQuality(frag);
+      });
     } else if(key==='mp4'){
       film.src=this.endpoint('/media');film.load();
     } else {

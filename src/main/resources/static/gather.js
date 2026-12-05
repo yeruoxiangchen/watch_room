@@ -13,7 +13,7 @@ async function previewInvitation() {
     }
     $('preview-name').textContent=preview.name || '朋友的观影房';
     $('preview-film').textContent=(preview.title || (preview.source?mediaTitle(preview.source):'等待选片'))+
-      (preview.gathering?' · 约定 '+preview.partySize+' 人到齐开场':' · 加入观影');
+      (preview.gathering?' · 等待房主开场':' · 加入观影');
     $('join-name').value=sessionStorage.getItem('watch:nickname') || '';
     const form=$('accept-invite');
     form.querySelector('button').disabled=false;
@@ -45,6 +45,7 @@ class Gathering {
     $('claim-host').onclick=()=>{this.action=request('claimHost');};
     $('cancel-absent-deputy').onclick=()=>{this.action=request('cancelDeputy');};
     $('start-show').onclick=()=>{this.action=request('startShow',undefined,{instance:state.instance});};
+    $('end-show').onclick=()=>{this.action=request('endShow',undefined,{instance:state.instance});};
     $('close-invite').onclick=()=>$('share').close();
     $('copy-invite').onclick=async()=>{
       try {await navigator.clipboard.writeText($('invite-url').value);$('share-status').textContent='已复制';}
@@ -66,7 +67,7 @@ class Gathering {
     return film.error?'failed':film.readyState>=2?'ready':'loading';
   }
   attend(force=false) {
-    if(!(state?.partySize || state?.hostOnly) || !ready || !this.member || socket?.readyState!==WebSocket.OPEN)return;
+    if(!state || !ready || !this.member || socket?.readyState!==WebSocket.OPEN)return;
     const device=this.device();
     if(device==='failed' || device==='empty')this.confirmed=false;
     const data={instance:state.instance,name:this.name,confirmed:this.confirmed,device};
@@ -74,18 +75,31 @@ class Gathering {
     if(force || key!==this.last) {this.last=key;request('attend',undefined,data);}
   }
   draw() {
-    $('party').hidden=!(state.partySize || state.hostOnly);
-    if(!(state.partySize || state.hostOnly))return;
+    $('party').hidden=false;
+    if(state.gathering && !this.wasGathering) {
+      this.confirmed=false;
+      $('members-panel').open=true;
+    } else if(!state.gathering && this.wasGathering) {
+      $('members-panel').open=false;
+    }
+    this.wasGathering=!!state.gathering;
     const roster=Object.entries(state.attendees || {});
     const readyCount=roster.filter(([,p])=>p.confirmed).length;
-    const host=isHost();
-    $('party-title').textContent=state.gathering?'等好友到齐':'房间成员';
-    $('party-count').textContent=(state.partySize?'约定 '+state.partySize+' 人 · ':'')+'已到 '+roster.length+' 人'+(state.gathering?' · 已准备 '+readyCount+' 人':(state.partySize?' · 已开场':''));
+    $('members-label').textContent='房间成员 · '+roster.length;
+    const host=isHost() && (state.partySize || state.hostOnly);
+    // Persist only a credential already acknowledged by the room authority (also after handoff).
+    if(state.fixedRoom && host && this.savedSecret!==this.secret) {
+      try {localStorage.setItem(tokenKey(room),this.secret);this.savedSecret=this.secret;} catch {}
+    }
+    $('party-title').textContent=state.gathering?'放映准备':'房间成员';
+    $('party-count').textContent='已到 '+roster.length+' 人'+(state.gathering?' · 已准备 '+readyCount+' 人':(state.partySize?' · 已开场':''));
     $('party-ready').hidden=!state.gathering;
     $('party-ready').disabled=!['ready','external'].includes(this.device());
     $('party-ready').textContent=this.confirmed?'取消准备':'我准备好了';
     $('start-show').hidden=!host || !state.gathering;
-    $('start-show').disabled=roster.length<state.partySize || readyCount!==roster.length;
+    $('start-show').disabled=!ready;
+    $('start-show').textContent=!state.liveHls && state.position>=1 ? '继续放映 · '+stamp(state.position) : '开场';
+    $('end-show').hidden=!host || !state.fixedRoom || state.gathering;
     $('cancel-absent-deputy').hidden=!(host && state.deputyMember && !state.attendees?.[state.deputyMember]);
     const claim=$('claim-host');
     claim.hidden=!(state.deputyMember===this.member && state.claimAfter);

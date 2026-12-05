@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 
@@ -40,8 +41,10 @@ class Provider(http.server.BaseHTTPRequestHandler):
             assert not authorized
             self.send_header('Content-Length','4');self.end_headers();self.wfile.write(b'test');return
         elif path.endswith('/getRoomPlayInfo'):
-            q=10000 if authorized else 250
-            codec={'codec_name':'avc','current_qn':q,'accept_qn':[q],'base_url':'/playlist','url_info':[{'host':'https://test.bilivideo.com','extra':''}]}
+            available=[10000,250] if authorized else [250]
+            requested=int(parse_qs(urlsplit(self.path).query)['qn'][0])
+            q=requested if requested in available else available[-1]
+            codec={'codec_name':'avc','current_qn':q,'accept_qn':available,'base_url':'/playlist?quality='+str(q),'url_info':[{'host':'https://test.bilivideo.com','extra':''}]}
             data={'live_status':1,'playurl_info':{'playurl':{'stream':[{'protocol_name':'http_hls','format':[{'codec':[codec]}]}]}}}
         elif path=='/playlist':
             self.end_headers();self.wfile.write(b'#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:2026-12-04T12:00:00Z\n');return
@@ -120,6 +123,9 @@ def main():
         r=request(host,'/api/rooms','POST',json={'source':'https://www.bilibili.com/video/BV1ZR1XzLE8t/'})
         rid=r.json()['room'];control={'X-Watch-Host':r.json()['controlToken']}
         setting=prefix+'/share/'+rid;body={'enabled':True,'instance':rid}
+        assert request(host,setting,headers=control).json()['canManage']
+        assert not request(host,setting).json()['canManage']
+        assert not request(guest,setting).json()['canManage']
         assert request(guest,setting,'POST',json=body).status_code==403
         assert request(host,setting,'POST',headers=control,json=body).ok
         shared='?sharedRoom='+rid+'&instance='+rid
@@ -129,9 +135,22 @@ def main():
         track=video.replace('/choices','/track/v-80-7')+shared
         assert request(guest,track).content==b'test'
         assert request(guest,video.replace('/choices','/track/v-80-7')).status_code==404
-        assert request(host,'/api/bilibili/live/6/choices').json()[0]['quality']==10000
-        assert request(guest,'/api/bilibili/live/6/choices').json()[0]['quality']==250
-        assert request(guest,'/api/bilibili/live/6/index.m3u8?quality=10000').status_code==409
+        live='/api/bilibili/live/6'
+        def check_choices(session,params,identity,expected):
+            res=request(session,live+'/choices'+params)
+            assert res.headers['X-Watch-Playback-Identity']==identity
+            assert [r['quality'] for r in res.json()]==expected
+        check_choices(host,'','self',[10000,250])
+        check_choices(guest,'','guest',[250])
+        for quality in (10000,250):
+            res=request(host,live+'/index.m3u8?quality='+str(quality),allow_redirects=False)
+            assert res.is_redirect and res.headers['Location'].endswith('quality='+str(quality))
+        assert request(guest,live+'/index.m3u8?quality=10000').status_code==409
+        live_room=request(host,'/api/rooms','POST',json={'source':'https://live.bilibili.com/6'}).json()
+        uid=live_room['room']
+        assert request(host,prefix+'/share/'+uid,'POST',headers={'X-Watch-Host':live_room['controlToken']},
+                       json={'enabled':True,'instance':uid}).ok
+        check_choices(guest,'?sharedRoom='+uid+'&instance='+uid,'host',[10000,250])
         for path in (video.replace('/1/','/2/')+shared, video+shared+'-stale', video.replace('LE8t','LE8u')+shared):
             assert request(guest,path).status_code==403
         assert request(host,setting,'POST',headers=control,json={**body,'enabled':False}).ok

@@ -39,7 +39,7 @@ class RoomLiveHls {
     this.error = '';
     this.video.playbackRate = 1;
   }
-  async open(source, instance) {
+  async open(source, instance, onPlayingFragment) {
     this.close();
     this.instance = instance;
     const generation=this.generation;
@@ -61,6 +61,9 @@ class RoomLiveHls {
         const {cc,sn,start,duration,programDateTime}=frag;
         this.fragmentHistory.push({cc,sn,start,duration,programDateTime});
         if (this.fragmentHistory.length > 128) this.fragmentHistory.shift();
+      });
+      if(onPlayingFragment)hls.on(Hls.Events.FRAG_CHANGED,(_, {frag})=>{
+        if(this.player===hls && frag.type==='main')onPlayingFragment(frag);
       });
       hls.on(Hls.Events.ERROR, (_, error) => {
         if (error.fatal) this.error = '直播加载失败，请检查播放列表、分片和跨域设置。';

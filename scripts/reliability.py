@@ -85,6 +85,8 @@ async def failover(private, ports):
                     document.querySelector('#room').dataset.node === node && String(state.version) === version &&
                     film.paused && Math.abs(film.currentTime-pos) < .12""",
                     arg={"node":survivor,"version":final_version,"pos":position}, timeout=15000)
+                await pg.wait_for_function("""node=>diagnostics.recovery?.node===node &&
+                    diagnostics.events.some(e=>e.kind==='disconnect')""",arg=survivor)
                 assert pg.url == room_url
                 return await pg.evaluate("() => [recovery.at,film.currentTime]")
             readings = await asyncio.gather(*(recovered(pg) for pg in viewers))
@@ -94,7 +96,7 @@ async def failover(private, ports):
             latencies = sorted(round(at-killed_at,1) for at,_ in readings)
             return {"entry":"HAProxy HTTP/WebSocket","gateway_viewers":8,"affected_viewers":len(viewers),
                     "killed":victim,"survivor":survivor,"private_node_exit":"SIGKILL",
-                    "unchanged_room_url":True,"recovered_controls":True,"final_paused_version":int(final_version),
+                    "unchanged_room_url":True,"recovered_controls":True,"diagnostic_recorded_reconnect":True,"final_paused_version":int(final_version),
                     "max_paused_error_ms":round(max(abs(pos-position)*1000 for _,pos in readings),2),
                     "kill_to_first_synced_snapshot_ms":latencies,
                     "kill_to_first_synced_snapshot_p95_ms":latencies[math.ceil(.95*len(latencies))-1]}

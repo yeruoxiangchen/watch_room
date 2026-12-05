@@ -30,7 +30,7 @@ import org.springframework.web.socket.handler.*;
 class RoomSocket extends TextWebSocketHandler {
     private static final Logger LOG = LoggerFactory.getLogger(RoomSocket.class);
     private static final Set<String> OPS = Set.of("sync", "play", "pause", "seek", "replay", "ready");
-    private static final Set<String> PLAYLIST = Set.of("attend","startShow","handoff","nominateDeputy","cancelDeputy","claimHost","enqueue","moveUp","moveDown","removeItem","playItem","next","voteSkip","ended","duration");
+    private static final Set<String> PLAYLIST = Set.of("attend","startShow","endShow","handoff","nominateDeputy","cancelDeputy","claimHost","enqueue","moveUp","moveDown","removeItem","playItem","next","voteSkip","ended","duration");
     private final ConcurrentMap<String, Feed> feeds = new ConcurrentHashMap<>();
     private final ScheduledThreadPoolExecutor cleanup = new ScheduledThreadPoolExecutor(1);
     private final Rooms rooms;
@@ -129,9 +129,9 @@ class RoomSocket extends TextWebSocketHandler {
         var writer = (SessionOutbox) session.getAttributes().get("writer");
         if (op.startsWith("voice_")) { voice.handle(session,input); return; }
         if ("sync".equals(op) && input.path("comments").asBoolean(false)) writer.enableComments();
-        if ("comment".equals(op)) {
+        if ("comment".equals(op) || "chat".equals(op)) {
             writer.enableComments();
-            String result = rooms.comment((String) session.getAttributes().get("room"), session.getId(), input);
+            String result = rooms.comment((String) session.getAttributes().get("room"), (String)session.getAttributes().get("member"), input);
             String id = input.path("id").asText("");
             // Best-effort feedback must not occupy the reliable playback-receipt queue.
             writer.commentAck(json.createObjectNode().put("type","comment_ack")
@@ -152,6 +152,10 @@ class RoomSocket extends TextWebSocketHandler {
             values.put("frameAt", sample.path("frameAt").asLong());
             values.put("program", sample.path("program").asLong());
         }
+        if ("sync".equals(op) && input.path("diagnosticReport").asBoolean(false)) {
+            if (args==null) args=json.createObjectNode();
+            args.put("diagnosticReport",true);
+        }
         if (PLAYLIST.contains(op)) {
             args = rooms.playlistArgs(op, input);
             if (args == null) op = "invalid";
@@ -166,8 +170,10 @@ class RoomSocket extends TextWebSocketHandler {
     }
 
     private void respond(WebSocketSession session, String op, long version, double pos, String request, String token, ObjectNode args) throws Exception {
+        long begin = System.nanoTime();
         ObjectNode reply = (ObjectNode) rooms.execute((String) session.getAttributes().get("room"), op, version, pos, (String)session.getAttributes().get("member"), token,
             (String) session.getAttributes().getOrDefault("viewer",""), args);
+        if ("sync".equals(op)) reply.put("snapshotReadMs",(System.nanoTime()-begin)/1_000_000);
         if (!op.equals("sync") && !op.equals("ready")) {
             LOG.debug("room={} node={} op={} expectedVersion={} result={} resultingVersion={}",
                 session.getAttributes().get("room"), node, op, version, reply.path("type").asText(),
@@ -175,6 +181,17 @@ class RoomSocket extends TextWebSocketHandler {
         }
         if ("sync".equals(op))mediaMetrics.heartbeat((String)session.getAttributes().get("member"),
             args==null?null:args.get("mediaStats"),reply.path("state"),session.getAttributes());
+        if (args!=null && args.path("diagnosticReport").asBoolean(false) && reply.has("state")) {
+            long now=System.currentTimeMillis();
+            long last=(long)session.getAttributes().getOrDefault("diagnosticLogAt",0L);
+            if (now-last>=5000) {
+                session.getAttributes().put("diagnosticLogAt",now);
+                LOG.info("playback_report node={} room={} instance={} member={} version={} snapshotReadMs={}",
+                    node,session.getAttributes().get("room"),reply.path("state").path("instance").asText(),
+                    session.getAttributes().get("member"),reply.path("state").path("version").asLong(),
+                    reply.path("snapshotReadMs").asLong());
+            }
+        }
         reply.put("node", node).put("member",(String)session.getAttributes().get("member"));
         if (!request.isEmpty()) reply.put("request", request);
         ((SessionOutbox) session.getAttributes().get("writer")).reply(reply.toString(),

@@ -11,13 +11,15 @@ class PlaybackMetrics {
     final LongAdder upstreamBytes=new LongAdder(), requests=new LongAdder(), rejected=new LongAdder();
     final LongAdder hits=new LongAdder(), joins=new LongAdder();
     final AtomicInteger active=new AtomicInteger(), peak=new AtomicInteger();
+    private final LongAdder roomConnections=new LongAdder();
     private final String node;
     private final Map<String,Long> players=new HashMap<>();
     private final ArrayDeque<Integer> firstFrames=new ArrayDeque<>();
     PlaybackMetrics(@Value("${watch.node:local}") String node) {this.node=node;}
 
     synchronized void heartbeat(String member,JsonNode stats,JsonNode state,Map<String,Object> session) {
-        if(stats==null || !state.path("source").asText().startsWith("https://www.bilibili.com/video/")
+        if (state.has("room") && session.putIfAbsent("countedRoomJoin",true)==null) roomConnections.increment();
+        if(stats==null || state.path("source").asText().isEmpty()
             || !state.path("instance").asText().equals(stats.path("instance").asText())) {
             players.remove(member);return;
         }
@@ -39,7 +41,7 @@ class PlaybackMetrics {
         players.values().removeIf(at->at<cutoff);
         var frames=firstFrames.stream().sorted().toList();
         var result=new LinkedHashMap<String,Object>();
-        result.put("node",node);result.put("playingClients",players.size());
+        result.put("roomConnections",roomConnections.sum());result.put("node",node);result.put("playingClients",players.size());
         result.put("activeMediaRequests",active.get());result.put("peakMediaRequests",peak.get());
         result.put("completeResponseHits",hits.sum());result.put("joinedMediaResponses",joins.sum());
         result.put("mediaRequests",requests.sum());result.put("busyResponses",rejected.sum());

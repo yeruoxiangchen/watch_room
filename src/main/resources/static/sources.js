@@ -71,7 +71,6 @@ function prepareLobby() {
     $('source').value='/api/live-clock/index.m3u8';
     $('source-live').checked=true;
   };
-  $('gather').onchange=()=>{ $('size-label').hidden=!$('gather').checked; $('party-size').disabled=!$('gather').checked; };
   const selectMode = () => {
     const mode = form.elements.start.value;
     $('empty-note').hidden = mode !== 'empty';
@@ -105,7 +104,7 @@ function prepareLobby() {
       if (liveHls && !isLivePlaylist(source))
         throw Error('HLS 直播需要以 .m3u8 结尾的播放列表地址。');
       const res = await fetch('/api/rooms', {method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({partySize:!sample && $('gather').checked ? Number($('party-size').value) : 0, source, liveHls, title, empty:!source, name:$('room-name').value.trim(), mode:$('mode').value, hostOnly:$('hostOnly').checked})});
+        body:JSON.stringify({fixedRoom:!sample && $('gather').checked, partySize:!sample && $('gather').checked ? 1 : 0, source, liveHls, title, empty:!source, name:$('room-name').value.trim(), mode:$('mode').value, hostOnly:$('hostOnly').checked})});
       if (!res.ok) throw Error('建房失败，请检查视频播放页地址后重试。');
       const info = await res.json();
       if (info.controlToken) sessionStorage.setItem(tokenKey(info.room),info.controlToken);

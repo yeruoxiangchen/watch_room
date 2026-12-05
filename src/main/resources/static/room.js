@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const film = $('film');
+const diagnostics = new PlaybackDiagnostics(film,$('diagnostics'));
 const room = new URLSearchParams(location.search).get('room');
 let socket, timer, retry = 400, terminal = false, state = null, pending = null;
 const timing = new RoomClock();
@@ -8,7 +9,7 @@ const driftControl = new DriftControl();
 const tokenKey = id => 'watch-control:' + id;
 const lastRoom = lastDesktopRoom();
 const restoredRoom = lastRoom && lastRoom.id === room ? lastRoom : null;
-const token = room ? sessionStorage.getItem(tokenKey(room)) || restoredRoom?.owner : null;
+const token = room ? localStorage.getItem(tokenKey(room)) || sessionStorage.getItem(tokenKey(room)) || restoredRoom?.owner : null;
 const party = new Gathering(room,token);
 function isHost() {return (state?.partySize || state?.hostOnly) ? party.member && state.hostMember===party.member : !!token;}
 let waitReported = -1, deadlineCheck = 0, startTimer, reposition = true, autoSeeks = 0;
@@ -62,11 +63,11 @@ function align() {
   const now = clock() + timing.offset;
   if (state.liveHls) {
     if (biliPlayer.external) {biliPlayer.alignExternal(); controls(); return;}
-    if (state.livePaused) {
+    if (state.livePaused || state.gathering) {
       if (!film.paused) film.pause();
       film.playbackRate = 1;
       live.target = null;
-      $('time').textContent = '全房已暂停 · 继续时回到实时画面';
+      $('time').textContent = state.gathering ? '等待房主开场' : '全房已暂停 · 继续时回到实时画面';
       $('stats').textContent = $('time').textContent;
       controls();
       return;
@@ -116,7 +117,7 @@ function align() {
   if ($('diagnostics').open) {
     const buffered = film.readyState < 3 ? '缓冲中' : '已就绪';
     $('stats').textContent = '节点 ' + ($('room').dataset.node || '…') + ' · 版本 ' + state.version +
-      ' · RTT ' + Math.round(timing.rtt || 0) + ' ms · 进度差 ' + Math.round(drift*1000) +
+      ' · 进度差 ' + Math.round(drift*1000) +
       ' ms · 自动跳转 ' + autoSeeks + ' 次 · ' + buffered;
   }
   if (playing && film.paused && !localPlayBlocked) {
@@ -132,7 +133,7 @@ function request(op, position, extra = {}) {
   const id = String(++request.sequence);
   sent.set(id, clock());
   if (['play','pause','seek','replay'].includes(op)) { pending = id; controls(); }
-  const mediaStats=op==='sync' && state?.source?.startsWith('https://www.bilibili.com/video/') ?
+  const mediaStats=op==='sync' && state?.source && !film.hidden ?
     {instance:state.instance,firstFrameMs,playing:!film.paused && !film.ended && film.readyState>=2}:undefined;
   socket.send(JSON.stringify({op, position, ...extra, mediaStats, viewer:op === 'sync' ? playlist.viewer : undefined, comments: op === 'sync' || undefined, token:((state?.partySize || state?.hostOnly) ? party.secret : token) || undefined, version: state?.version ?? 0, request: id}));
   return id;
@@ -163,13 +164,15 @@ function connect() {
     if (msg.type === 'comment') { bullets.receive(msg); return; }
     if (msg.type === 'comment_ack') { bullets.acknowledge(msg); return; }
     if (msg.type === 'missing') { terminal = true; if (voice.ctx) voice.leave(false,'房间已过期，麦克风已释放。'); $('status').textContent = '房间已过期或不存在'; return; }
+    if(msg.member && !ws.historyLoaded){ws.historyLoaded=true;bullets.loadHistory();}
     if(msg.member) party.member=msg.member;
-    if(msg.request===party.action) $('party-message').textContent=({hostPresent:'主持人仍在线或处于重连等待期。',waiting:'还有成员未到齐或未准备。', forbidden:'此操作需要主持人权限。', conflict:'房间状态已变化，请重试。'})[msg.type] || '';
+    if(msg.request===party.action) $('party-message').textContent=({hostPresent:'主持人仍在线或处于重连等待期。',waiting:'等待房主开场。', forbidden:'此操作需要主持人权限。', conflict:'房间状态已变化，请重试。'})[msg.type] || '';
     const playlistReply = playlist.pending && playlist.pending.request === msg.request;
     playlist.receipt(msg);
     if (msg.node) $('room').dataset.node = msg.node;
     const at = sent.get(msg.request);
     if (at !== undefined) {
+      if(Number.isFinite(msg.snapshotReadMs)) diagnostics.acknowledge(clock()-at,msg.snapshotReadMs,msg.node);
       sent.delete(msg.request);
       timing.observe(at, clock(), msg.now);
     } else if (!timing.samples.length) timing.offset = msg.now - clock();
@@ -194,6 +197,9 @@ function connect() {
         const title = name || '观影房 · '+room.slice(0,8);
         $('room-title').textContent = title;
         document.title = title+' · 同映';
+        const caption=$('film-caption');
+        caption.textContent=msg.state.title || '';
+        caption.hidden=!caption.textContent;
         if (!state) {
           rememberRoom(room,title);
           rememberDesktopRoom(room,token,party.secret);
@@ -216,20 +222,22 @@ function connect() {
         bullets.empty = !source;
         film.hidden = !source || !!embed || !!id;
         document.querySelector('.controls').hidden = !source || !!embed;
-        $('diagnostics').hidden=film.hidden;
+        $('stats').textContent='';
         if (film.hidden || msg.state.liveHls) film.removeAttribute('src');
         else {
           const bili=/^https:\/\/www\.bilibili\.com\/video\/(BV[0-9A-Za-z]{10}|av[0-9]+)\/(?:\?p=(\d+))?$/.exec(source);
           if (bili) film.removeAttribute('src'); else film.src=source;
           if(bili) {
             $('bili-original').href=source;
-            if(film.requestVideoFrameCallback) {
-              const start=performance.now();
-              frameCallback=film.requestVideoFrameCallback(()=>{
-                firstFrameMs=Math.round(performance.now()-start);frameCallback=null;
-              });
-            }
           }
+        }
+        if (!film.hidden && film.requestVideoFrameCallback) {
+          const start=performance.now();
+          frameCallback=film.requestVideoFrameCallback(()=>{
+            firstFrameMs=Math.round(performance.now()-start);
+            frameCallback=null;
+            request('sync');
+          });
         }
         film.load();
         if (source.startsWith('https://www.bilibili.com/video/') || source.startsWith('https://live.bilibili.com/') && msg.state.liveHls)
@@ -244,6 +252,9 @@ function connect() {
         const untilStart = msg.state.at - clock() - timing.offset;
         if (msg.state.playing && untilStart > 0) startTimer = setTimeout(align, untilStart + 2);
       }
+      if (!state?.gathering && msg.state.gathering && msg.state.embed) {
+        $('platform').hidden=true; $('platform').removeAttribute('src');
+      }
       if (state?.gathering && !msg.state.gathering && msg.state.embed) {
         $('platform').hidden=false; $('platform').src=msg.state.embed;
       }
@@ -254,11 +265,12 @@ function connect() {
         live.target = msg.liveTarget;
       $('room').dataset.version = state.version;
     }
+    diagnostics.connected(msg.node || $('room').dataset.node);
     ready = true; retry = 400;
     voice.roomConnected();
     if(!voice.ctx) $('voice-join').disabled=!window.isSecureContext;
     $('voice-secure').href='/voice-secure?room='+room;
-    $('status').textContent = !state.source ? '等待选片' : state.gathering ? '等待到齐开场' : state.liveHls ? 'HLS 直播' : state.embed ? '平台播放 · 片单已同步' : state.waitUntil ? '等待成员缓冲（最多 6 秒）' : '已同步';
+    $('status').textContent = state.gathering ? '等待房主开场' : !state.source ? '等待选片' : state.liveHls ? 'HLS 直播' : state.embed ? '平台播放 · 片单已同步' : state.waitUntil ? '等待成员缓冲（最多 6 秒）' : '已同步';
     $('policy').textContent = (state.mode === 'friends' ? '好友共看' : '多人放映') + ' · ' +
       (state.hostOnly ? (isHost() ? '你是主持人' : '由主持人控制') : '成员共同控制');
     party.draw(); party.attend();
@@ -269,6 +281,7 @@ function connect() {
   };
   ws.onclose = () => {
     if (ws !== socket) return;
+    if(!terminal)diagnostics.disconnected();
     party.reset(); party.member=null;
     voice.disconnected();
     $('voice-join').disabled=!voice.ctx;
@@ -284,7 +297,7 @@ function connect() {
 $('toggle').onclick = () => {
   if (state?.liveHls) {
     if (!state.livePaused && (live.error || localPlayBlocked)) {
-      if (live.error && biliPlayer.base) {biliPlayer.reload();return;}
+      if (live.error && biliPlayer.base) {biliPlayer.retry();return;}
       if (live.error) live.open(state.liveUrl || state.source,state.instance);
       localPlayBlocked = false;
       film.play().catch(()=>{localPlayBlocked=true;controls();});
@@ -314,11 +327,86 @@ $('sound').onclick=()=>{muted=!muted;localStorage.setItem('watch:film-muted',mut
 setFilmSound();
 $('yt-retry').onclick=()=>{const id=youtubeId(state?.source);if(id)yt.open(id);};
 const theater=$('theater');
+function setMini(active) {
+  theater.classList.toggle('web-mini',active);
+  $('mini-restore').hidden=!active;
+  $('mini-toggle').setAttribute('aria-pressed',String(active));
+  $('mini-toggle').textContent=$('mini-toggle').title=active?'退出网页小窗':'网页小窗';
+}
+$('mini-toggle').onclick=()=>setMini(!theater.classList.contains('web-mini'));
+$('mini-restore').onclick=()=>{setMini(false);theater.scrollIntoView({block:'start'});};
+function hasPip() {
+  return document.pictureInPictureElement===film || film.webkitPresentationMode==='picture-in-picture';
+}
+function updatePip() {
+  const active=hasPip();
+  const available=(document.pictureInPictureEnabled && typeof film.requestPictureInPicture==='function') ||
+    film.webkitSupportsPresentationMode?.('picture-in-picture');
+  const pip=$('pip-toggle');
+  pip.disabled=!active && (!available || film.hidden || film.readyState<2);
+  pip.textContent=active?'退出画中画':'画中画';
+  pip.title=film.hidden?'当前片源使用外部播放器，可使用网页小窗。':
+    !available?'当前浏览器未开放系统画中画。':film.readyState<2?'等待视频画面就绪。':'在其他窗口上方显示视频';
+  if(active) setMini(false);
+  $('mini-toggle').disabled=active || theater.classList.contains('expanded');
+}
+$('pip-toggle').onclick=async()=>{
+  $('view-message').textContent='';
+  try {
+    if(document.pictureInPictureElement===film) await document.exitPictureInPicture();
+    else if(document.pictureInPictureEnabled && film.requestPictureInPicture) await film.requestPictureInPicture();
+    else film.webkitSetPresentationMode(hasPip()?'inline':'picture-in-picture');
+  } catch { $('view-message').textContent='系统未能打开此显示模式，请检查浏览器画中画权限。'; }
+  updatePip();
+};
+for(const event of ['loadeddata','emptied','enterpictureinpicture','leavepictureinpicture','webkitpresentationmodechanged'])
+  film.addEventListener(event,updatePip);
+new MutationObserver(updatePip).observe(film,{attributes:true,attributeFilter:['hidden']});
+const drawer=$('viewer-settings');
+let idleTimer;
+function setDrawer(open) {
+  theater.classList.toggle('tools-open',open);
+  for(const id of ['fs-options','settings-edge']) $(id).setAttribute('aria-expanded',String(open));
+}
+function wakeControls() {
+  clearTimeout(idleTimer);
+  theater.classList.remove('controls-idle');
+  if(!theater.classList.contains('expanded'))return;
+  idleTimer=setTimeout(()=>{
+    const focused=document.activeElement;
+    if(drawer.matches(':hover') || drawer.contains(document.activeElement) && document.activeElement.matches('textarea,input[type=text],input:not([type])') || drawer.querySelector('dialog[open]') ||
+        (drawer.contains(focused) && focused.matches('input:not([type=checkbox]):not([type=range]),select,:focus-visible')) ||
+        theater.querySelector('.transport :focus-visible,.view-modes :focus-visible'))return;
+    setDrawer(false);
+    theater.classList.add('controls-idle');
+  },3000);
+}
+for(const type of ['pointermove','pointerdown','keydown','focusin','focusout','input'])
+  theater.addEventListener(type,wakeControls);
+drawer.addEventListener('pointerleave',wakeControls);
+theater.querySelector('.screen').addEventListener('pointerdown',event=>{
+  if(theater.classList.contains('expanded') && !event.target.closest('button'))setDrawer(false);
+});
+function toggleDrawer() {
+  setDrawer(!theater.classList.contains('tools-open'));
+  wakeControls();
+}
+$('fs-options').onclick=toggleDrawer;
+$('settings-edge').onclick=toggleDrawer;
+$('settings-close').onclick=()=>{setDrawer(false);$('fs-options').focus();wakeControls();};
 function updateFullscreen() {
-  const active=!!document.fullscreenElement || theater.classList.contains('immersive');
+  const active=document.fullscreenElement===theater || theater.classList.contains('immersive');
   theater.classList.toggle('expanded',active);
-  if(!active) {theater.classList.remove('tools-open');$('fs-options').setAttribute('aria-expanded','false');}
-  $('fullscreen').textContent=active?'退出全屏':'全屏';
+  const composerTarget=$(active?'fullscreen-composer':'composer-home');
+  if($('composer').parentElement!==composerTarget)composerTarget.append($('composer'));
+  const settingsTarget=active?drawer:theater.querySelector('.watch-column');
+  const mediaOptions=theater.querySelector('.media-options');
+  if(mediaOptions.parentElement!==settingsTarget)settingsTarget.append(mediaOptions);
+  if(!active)setDrawer(false);
+  wakeControls();
+  if(active) setMini(false);
+  $('fullscreen').textContent=$('fullscreen').title=active?'退出全屏':'全屏';
+  updatePip();
 }
 $('fullscreen').onclick=async()=>{
   if(document.fullscreenElement) await document.exitFullscreen();
@@ -333,15 +421,11 @@ document.addEventListener('fullscreenchange',updateFullscreen);
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape' && theater.classList.contains('immersive')) {theater.classList.remove('immersive');updateFullscreen();}
 });
-$('fs-options').onclick=()=>{
-  const open=theater.classList.toggle('tools-open');
-  $('fs-options').setAttribute('aria-expanded',String(open));
-};
 window.addEventListener('pagehide',()=>{if(voice?.ctx)voice.leave(true);});
 $('timeline').oninput = () => { dragging = true; };
 $('timeline').onchange = () => { dragging = false; request('seek', Number($('timeline').value)); };
 $('invite').onclick=()=>party.share();
-$('bili-retry').onclick=()=>biliPlayer.reload();
+$('bili-retry').onclick=()=>biliPlayer.retry();
 film.oncanplay = ()=>{align();party.attend();};
 film.onseeked = align;
 film.onended = align;
@@ -364,6 +448,17 @@ if (room) {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) { timing.samples = []; driftControl.reset(); request('sync'); }
   });
+  function sampleDiagnostics() {
+    const oldest=sent.values().next().value;
+    diagnostics.observe({state,ready,terminal,external:!!(state?.embed || yt.active || biliPlayer.external),
+      blocked:localPlayBlocked || yt.blocked,sourceError:state?.liveHls && live.error,
+      node:$('room').dataset.node,outstandingMs:oldest===undefined?0:Math.max(0,clock()-oldest)});
+  }
+  $('playback-settings').addEventListener('toggle',()=>{
+    if (!$('playback-settings').open) $('diagnostics').open=false;
+  });
+  $('diagnostics').addEventListener('toggle',sampleDiagnostics);
+  setInterval(sampleDiagnostics,500);
   setInterval(align, 200);
   setInterval(()=>{
     if (ready && state?.liveHls)

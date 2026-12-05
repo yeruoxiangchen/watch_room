@@ -93,7 +93,9 @@ class BiliAccount {
     @GetMapping("/share/{room}")
     Object sharing(@PathVariable("room") String id,HttpServletRequest req) throws IOException {
         var r=roomState(id);String scope=sharedScope(r);
-        return Map.of("enabled",!scope.isEmpty() && bucket("auth",scope).isExists(),"instance",instance(r));
+        String owner=r.path("_owner").asText();
+        return Map.of("enabled",!scope.isEmpty() && bucket("auth",scope).isExists(),"instance",instance(r),
+            "canManage",!owner.isEmpty() && owner.equals(req.getHeader("X-Watch-Host")));
     }
     @PostMapping("/share/{room}")
     void share(@PathVariable("room") String id,@RequestBody JsonNode choice,HttpServletRequest req) throws IOException {

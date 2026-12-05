@@ -15,6 +15,7 @@ case "${1:-status}" in
     exec python3 "$ROOT/scripts/services.py" "$DATA" start ;;
   stop) exec 9>"$DATA/run/lifecycle.lock"; flock 9; exec python3 "$ROOT/scripts/services.py" "$DATA" stop ;;
   status) exec python3 "$ROOT/scripts/services.py" "$DATA" status ;;
+  diagnose) exec "${PLAYWRIGHT_PYTHON:-/data/zjr/enterprise_kb_agent/venv/bin/python}" "$ROOT/scripts/playback_diagnostics_check.py" ;;
   strategy)
     py=${PLAYWRIGHT_PYTHON:-/data/zjr/enterprise_kb_agent/venv/bin/python}
     mkdir -p "$DATA/checks"
@@ -36,5 +37,5 @@ case "${1:-status}" in
   danmaku) exec "${PLAYWRIGHT_PYTHON:-/data/zjr/enterprise_kb_agent/venv/bin/python}" "$ROOT/scripts/danmaku_check.py" "$DATA" ;;
   reliability) exec "${PLAYWRIGHT_PYTHON:-/data/zjr/enterprise_kb_agent/venv/bin/python}" "$ROOT/scripts/reliability.py" "$DATA" ;;
   test) exec "${PLAYWRIGHT_PYTHON:-/data/zjr/enterprise_kb_agent/venv/bin/python}" "$ROOT/scripts/browser_test.py" "$DATA" ;;
-  *) echo "Usage: $0 {build|live-clock|live-follow|start|status|test|strategy|viewing|youtube|tls-status|media-status|gather|lobby|playlist|danmaku|reliability|stop}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {build|live-clock|live-follow|start|status|test|diagnose|strategy|viewing|youtube|tls-status|media-status|gather|lobby|playlist|danmaku|reliability|stop}" >&2; exit 2 ;;
 esac

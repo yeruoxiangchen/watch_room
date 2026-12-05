@@ -45,7 +45,7 @@ class Rooms {
         redis.getBucket("watch:v1:health", StringCodec.INSTANCE).isExists();
     }
 
-    record Create(String source, String mode, boolean hostOnly, String title, String name, boolean empty, int partySize, boolean liveHls) {}
+    record Create(String source, String mode, boolean hostOnly, String title, String name, boolean empty, int partySize, boolean liveHls, boolean fixedRoom) {}
 
     @PostMapping("/api/rooms")
     ObjectNode create(@RequestBody Create input) throws Exception {
@@ -72,11 +72,14 @@ class Rooms {
         if (!title.isEmpty()) state.put("title",title);
         if (input.partySize()<0 || input.partySize()>32)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"约定人数最多 32");
-        if (input.partySize()>0) state.put("partySize",input.partySize()).put("gathering",true);
+        if (input.fixedRoom()) state.put("fixedRoom",true);
+        if (input.fixedRoom() || input.partySize()>0) state.put("partySize",Math.max(1,input.partySize())).put("gathering",true);
         String token = UUID.randomUUID().toString();
         if (!token.isEmpty()) state.put("_owner", token);
         boolean saved=uploads.attach(media.url(),()->{
-            redis.getBucket(key(id), StringCodec.INSTANCE).set(state.toString(), Duration.ofDays(1));
+            var bucket=redis.getBucket(key(id), StringCodec.INSTANCE);
+            if (input.fixedRoom()) bucket.set(state.toString());
+            else bucket.set(state.toString(), Duration.ofDays(1));
             return true;
         },false);
         if(!saved)throw new ResponseStatusException(HttpStatus.GONE,"文件已过期，请重新上传");
@@ -98,6 +101,15 @@ class Rooms {
 
     private String key(String id) { return "watch:v1:room:" + id; }
 
+    @GetMapping("/api/rooms/{id}/comments")
+    com.fasterxml.jackson.databind.node.ArrayNode commentHistory(@PathVariable("id") String id) throws Exception {
+        if(!uuid(id) || !redis.getBucket(key(id)).isExists())throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        var history=json.createArrayNode();
+        for(String row:redis.<String>getList(key(id)+":danmaku:history",StringCodec.INSTANCE).range(0,99))
+            history.add(json.readTree(row));
+        return history;
+    }
+
     String comment(String room, String member, JsonNode input) {
         String id = input.path("id").asText("");
         try {
@@ -113,7 +125,7 @@ class Rooms {
             return "invalid";
         return redis.getScript(StringCodec.INSTANCE).eval(RScript.Mode.READ_WRITE, commentScript,
             RScript.ReturnType.VALUE, List.of(key(room)), id, text, Double.toString(pos),
-            timeline.asText(), member, channel(room), Long.toString(input.path("program").asLong(0)));
+            timeline.asText(), member, channel(room), Long.toString(input.path("program").asLong(0)),input.path("op").asText());
     }
 
     static boolean uuid(String value) {

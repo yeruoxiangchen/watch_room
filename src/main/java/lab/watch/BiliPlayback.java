@@ -184,8 +184,11 @@ class BiliPlayback {
         });
     }
     @GetMapping(LIVE+"/choices")
-    Object liveChoices(@PathVariable("room") String room,HttpServletRequest req) throws IOException {
-        return live(room,accounts.playback(req,"https://live.bilibili.com/"+room)).routes.values().stream().sorted(Comparator.comparingInt(Route::qn).reversed().thenComparing(Route::codec)).map(r->Map.of("quality",r.qn,"label",r.label,"codec",r.codec)).toList();
+    Object liveChoices(@PathVariable("room") String room,HttpServletRequest req,HttpServletResponse res) throws IOException {
+        var who=accounts.playback(req,"https://live.bilibili.com/"+room);
+        String identity=who.cookies().isEmpty()?"guest":req.getParameter("sharedRoom")==null?"self":"host";
+        res.setHeader("X-Watch-Playback-Identity",identity);
+        return live(room,who).routes.values().stream().sorted(Comparator.comparingInt(Route::qn).reversed().thenComparing(Route::codec)).map(r->Map.of("quality",r.qn,"label",r.label,"codec",r.codec)).toList();
     }
     @GetMapping(LIVE+"/index.m3u8")
     void playlist(@PathVariable("room") String room,@RequestParam(name="quality",defaultValue="0") int q,

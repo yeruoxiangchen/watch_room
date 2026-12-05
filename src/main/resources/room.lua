@@ -36,7 +36,8 @@ local function commit(playback)
   state.queue = #queue > 0 and queue or nil
   state._owner = owner
   if state.deputyMember then redis.call('EXPIRE',base..':deputy',86400) end
-  redis.call('SET', base, cjson.encode(state), 'EX', 86400)
+  if state.fixedRoom then redis.call('SET',base,cjson.encode(state))
+  else redis.call('SET',base,cjson.encode(state),'EX',86400) end
   state._owner = nil
   local msg = reply('state')
   redis.call('PUBLISH', ARGV[4], msg)
@@ -58,6 +59,20 @@ local function playback(pos, resume)
     end
   end
   return commit(true)
+end
+-- The ledger for an idle room is its paused source, queue and position. Only
+-- live attendees advance the clock; a lost node cannot accrue hours of viewing.
+local function finishShow(stoppedAt)
+  local pos=state.position
+  if state.playing then pos=pos+math.max(0,stoppedAt-state.at)/1000 end
+  local duration=tonumber(redis.call('GET',base..':duration'))
+  if duration then pos=math.min(pos,duration) end
+  state.gathering=true
+  state.livePaused=nil
+  for _,person in pairs(state.attendees or {}) do person.confirmed=false end
+  redis.call('DEL',pending,base..':hls:expires',base..':hls:offset',base..':lastSeen')
+  resetBallot()
+  return playback(pos,false)
 end
 local function advance(index, autoplay)
   local nextItem = table.remove(queue, index)
@@ -85,7 +100,7 @@ if state.mode == 'friends' then
   end
 end
 local attendanceChanged = false
-if state.partySize or state.hostOnly then
+do
   local roster = state.attendees or {}
   local leases, secrets = base..':attendance', base..':hostCandidates'
   local function remove(id)
@@ -102,7 +117,17 @@ if state.partySize or state.hostOnly then
     if not redis.call('ZSCORE',leases,id) then remove(id) end
   end
   state.attendees=roster
+  local wasPresent=roster[member]~=nil
   if op=='leave' then remove(member) end
+  if state.fixedRoom and state.partySize and not state.gathering then
+    if attendanceChanged and not next(roster) then
+      local lastSeen=tonumber(redis.call('GET',base..':lastSeen')) or state.at
+      local finished=finishShow(op=='leave' and wasPresent and now or lastSeen)
+      if op~='attend' then return finished end
+    elseif op=='sync' and roster[member] then
+      redis.call('SET',base..':lastSeen',now)
+    end
+  end
   if op=='attend' then
     if args.instance~=state.instance then return reply('conflict') end
     if not roster[member] and redis.call('ZCARD',leases)>=64 then return reply('full') end
@@ -124,6 +149,7 @@ if state.partySize or state.hostOnly then
     if attendanceChanged then return commit(false) end
     return reply('state')
   end
+  if not (state.partySize or state.hostOnly) and (op=='startShow' or op=='endShow' or op=='handoff' or op=='claimHost' or op=='cancelDeputy' or op=='nominateDeputy') then return reply('invalid') end
   local function clearDeputy()
     redis.call('DEL',base..':deputy')
     state.deputyMember=nil
@@ -142,7 +168,7 @@ if state.partySize or state.hostOnly then
     end
     return transfer(member,ARGV[6])
   end
-  if op=='startShow' or op=='handoff' or op=='nominateDeputy' or op=='cancelDeputy' then
+  if op=='startShow' or op=='endShow' or op=='handoff' or op=='nominateDeputy' or op=='cancelDeputy' then
     if not owner or ARGV[6]~=owner then return reply('forbidden') end
     if op=='cancelDeputy' then clearDeputy();return commit(false) end
     if op=='handoff' or op=='nominateDeputy' then
@@ -153,20 +179,22 @@ if state.partySize or state.hostOnly then
       state.deputyMember=args.target
       return commit(false)
     end
-    if not state.gathering or args.instance~=state.instance or state.source=='' then return reply('conflict') end
-    local count=0
-    for _,person in pairs(roster) do
-      count=count+1
-      if not person.confirmed then return reply('waiting') end
+    if not roster[member] or args.instance~=state.instance or version~=state.version then return reply('conflict') end
+    if op=='endShow' then
+      if not state.fixedRoom or not state.partySize or state.gathering then return reply('conflict') end
+      return finishShow(now)
     end
-    if count<state.partySize or not roster[member] then return reply('waiting') end
+    if not state.gathering then return reply('conflict') end
     state.gathering=false
-    return playback(0,not state.liveHls and (not state.embed or state.embed==''))
+    if state.fixedRoom then redis.call('SET',base..':lastSeen',now) end
+    local duration=tonumber(redis.call('GET',base..':duration'))
+    local pos=(duration and state.position>=duration) and 0 or state.position
+    return playback(pos,state.source~='' and not state.liveHls and (not state.embed or state.embed==''))
   end
   if state.gathering and (op=='play' or op=='seek' or op=='replay' or op=='ended' or op=='voteSkip') then
     return reply('waiting')
   end
-elseif op=='startShow' or op=='attend' or op=='handoff' or op=='claimHost' or op=='nominateDeputy' or op=='cancelDeputy' then return reply('invalid') end
+end
 -- Frame offset = program time minus server time of presentation. Comparing
 -- offsets compares pictures at one instant even when reports arrive apart.
 if state.liveHls and (op == 'sync' or op == 'leave') then
@@ -194,7 +222,7 @@ if state.liveHls and (op == 'sync' or op == 'leave') then
   end
 end
 if op == 'sync' and viewer ~= '' then
-  if redis.call('TTL',base)<3600 then redis.call('EXPIRE',base,86400);redis.call('EXPIRE',base..':deputy',86400) end
+  if not state.fixedRoom and redis.call('TTL',base)<3600 then redis.call('EXPIRE',base,86400);redis.call('EXPIRE',base..':deputy',86400) end
   redis.call('ZREMRANGEBYSCORE', viewers, '-inf', now)
   redis.call('ZADD', viewers, now + 20000, viewer)
   redis.call('EXPIRE', viewers, 30)
