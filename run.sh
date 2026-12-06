@@ -2,6 +2,9 @@
 set -euo pipefail
 source "$(dirname "$0")/scripts/env.sh"
 case "${1:-status}" in
+  admin) shift; exec bash "$ROOT/ops/admin.sh" "$@" ;;
+  release) shift; exec 9>"$DATA/run/lifecycle.lock"; flock 9; WATCH_DATA="$DATA" exec python3 -B "$ROOT/ops/release.py" "$@" ;;
+  setup-live) exec bash "$ROOT/scripts/setup_live.sh" ;;
   live-follow)
     python3 "$ROOT/scripts/live_clock.py" "$DATA/media"
     exec "${PLAYWRIGHT_PYTHON:-/data/zjr/enterprise_kb_agent/venv/bin/python}" "$ROOT/scripts/live_follow_check.py" "$DATA" ;;
@@ -37,5 +40,5 @@ case "${1:-status}" in
   danmaku) exec "${PLAYWRIGHT_PYTHON:-/data/zjr/enterprise_kb_agent/venv/bin/python}" "$ROOT/scripts/danmaku_check.py" "$DATA" ;;
   reliability) exec "${PLAYWRIGHT_PYTHON:-/data/zjr/enterprise_kb_agent/venv/bin/python}" "$ROOT/scripts/reliability.py" "$DATA" ;;
   test) exec "${PLAYWRIGHT_PYTHON:-/data/zjr/enterprise_kb_agent/venv/bin/python}" "$ROOT/scripts/browser_test.py" "$DATA" ;;
-  *) echo "Usage: $0 {build|live-clock|live-follow|start|status|test|diagnose|strategy|viewing|youtube|tls-status|media-status|gather|lobby|playlist|danmaku|reliability|stop}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {admin|release|build|live-clock|live-follow|start|status|test|diagnose|strategy|viewing|youtube|tls-status|media-status|gather|lobby|playlist|danmaku|reliability|stop}" >&2; exit 2 ;;
 esac

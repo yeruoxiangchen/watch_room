@@ -25,9 +25,30 @@ seen=set()
 class Provider(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):
         pass
+    def platform_token(self, fields, platform):
+        key = 'client_id' if platform == 'huya' else 'client_key'
+        assert fields[key] == [platform] and fields['client_secret'] == ['fixture']
+        ok = fields['code'] == ['approved']
+        data = {'open_id':'fixture-viewer', 'access_token':'fixture-token'} if ok else {}
+        if platform == 'huya':
+            reply = {'code':0 if ok else 1, 'data':data}
+        else:
+            assert fields['grant_type'] == ['authorization_code']
+            reply = {'data':{**data, 'error_code':0 if ok else 1}}
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(reply).encode())
+
+    def do_POST(self):
+        assert self.path == '/oauth/access_token/'
+        assert self.headers['Content-Type'] == 'application/x-www-form-urlencoded'
+        self.platform_token(parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode()), 'douyin')
+
     def do_GET(self):
         global polled
         path=self.path.split('?',1)[0]
+        if path == '/open/oauth/accessToken':
+            return self.platform_token(parse_qs(urlsplit(self.path).query), 'huya')
         authorized='SESSDATA=fixture-only' in self.headers.get('Cookie','')
         self.send_response(200)
         if path.endswith('/generate'):
@@ -71,7 +92,7 @@ def main():
     java=Path(os.getenv('JAVA_HOME','/data/zjr/open_schedule/tools/temurin25'))/'bin'
     with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as tmp, contextlib.ExitStack() as stack:
         root=Path(tmp)
-        with zipfile.ZipFile(DATA/'build/watch-room.jar') as z:z.extractall(root)
+        with zipfile.ZipFile(Path(os.environ.get('WATCH_BUILD_OUTPUT',DATA/'build'))/'watch-room.jar') as z:z.extractall(root)
         cp=f"{root}/BOOT-INF/classes:{root}/BOOT-INF/lib/*:{root}"
         subprocess.run([java/'javac','-cp',cp,'-d',root,ROOT/'src/test/java/lab/watch/BiliAccountFixture.java'],check=True)
         provider=http.server.ThreadingHTTPServer(('127.0.0.1',0),Provider)
@@ -89,6 +110,11 @@ def main():
         rp=port()
         start([shutil.which('redis-server') or '/data/zjr/video_clip_studio/tools/redis/src/redis-server','--bind','127.0.0.1','--port',str(rp),'--save','','--appendonly','no'])
         env={**os.environ,'WATCH_BILI_KEY':base64.b64encode(secrets.token_bytes(32)).decode(),'TEST_BILI_PORT':str(provider.server_port)}
+        origin='https://room.example'
+        env['WATCH_OAUTH_ORIGIN']=origin
+        for site in ('huya','douyin'):
+            env['WATCH_'+site.upper()+'_CLIENT_ID']=site
+            env['WATCH_'+site.upper()+'_CLIENT_SECRET']='fixture'
         ports=[port(),port()]
         for i,app in enumerate(ports):
             start([java/'java','-Xmx160m','-XX:ActiveProcessorCount=2','-cp',cp,'lab.watch.BiliAccountFixture',
@@ -97,7 +123,7 @@ def main():
         for s in sessions:s.trust_env=False
         host,guest=sessions
         def request(session,path,method='GET',node=0,**kwargs):
-            headers={'X-Forwarded-Proto':'https','X-Watch-Account':'1',**kwargs.pop('headers',{})}
+            headers={'X-Forwarded-Host':'room.example','X-Forwarded-Port':'443','X-Forwarded-Proto':'https','X-Watch-Account':'1',**kwargs.pop('headers',{})}
             # The test listeners are loopback HTTP. Simulate the secure-cookie
             # transport normally supplied by the TLS gateway and browser.
             headers['Cookie']='; '.join(c.name+'='+c.value for c in session.cookies)
@@ -109,6 +135,29 @@ def main():
                 except requests.ConnectionError:pass
                 time.sleep(.2)
             else:raise RuntimeError('fixture node not ready')
+        for site in ('huya','douyin'):
+            api='/api/live-account/'+site
+            def begin():
+                r=request(host,api+'/authorize','POST',headers={'Origin':origin},allow_redirects=False)
+                assert r.status_code==303
+                dest=urlsplit(r.headers['Location'])
+                assert dest.hostname == {'huya':'udbapi.huya.com','douyin':'open.douyin.com'}[site]
+                params=parse_qs(dest.query)
+                assert params['redirect_uri']==[origin+api+'/callback'] and 'client_secret' not in params
+                return {'state':params['state'][0],'code':'approved'}
+            assert request(host,api+'/status').json()=={'configured':True,'bound':False}
+            assert request(host,api+'/authorize','POST',headers={'Origin':'https://elsewhere.example'}).status_code==403
+            params=begin()
+            assert request(host,api+'/callback',params={**params,'code':'denied'}).status_code==502
+            params=begin()
+            assert request(guest,api+'/callback',params=params).status_code==400
+            assert request(host,api+'/callback',node=1,params=params).status_code==200
+            assert request(host,api+'/callback',params=params).status_code==400
+            assert request(host,api+'/status').json()['bound']
+            assert not request(guest,api+'/status').json()['bound']
+            assert request(host,api+'/unlink','POST',headers={'Origin':origin},node=1).status_code==204
+            assert not request(host,api+'/status').json()['bound']
+            print(site,'web authorization, rejected code, isolated session, cross-node callback, replay and unlink passed',flush=True)
         prefix='/api/bilibili/account'
         video='/api/bilibili/BV1ZR1XzLE8t/1/choices'
         def bind():

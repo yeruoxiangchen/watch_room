@@ -11,8 +11,9 @@ record MediaSource(String url, String embed, String liveUrl) {
     private static final Pattern UPLOAD = Pattern.compile("/media/uploads/[0-9a-f-]{36}\\.(mp4|webm)");
     private static final Pattern BILI = Pattern.compile("/video/(BV[0-9A-Za-z]{10}|av[0-9]+)/?");
     private static final Pattern TENCENT = Pattern.compile("/(?:x/(?:cover/[^/]+/|page/)|page/[a-zA-Z0-9/]+/)([a-zA-Z0-9]{11})\\.html");
+    boolean platformLive() { return NativeLive.matches(url); }
     boolean isPlaylist() {
-        return liveUrl != null || (!url.isEmpty() && embed.isEmpty() && URI.create(url).getPath().toLowerCase(Locale.ROOT).endsWith(".m3u8"));
+        return platformLive() || liveUrl != null || (!url.isEmpty() && embed.isEmpty() && URI.create(url).getPath().toLowerCase(Locale.ROOT).endsWith(".m3u8"));
     }
 
     static MediaSource parse(String input) {
@@ -23,11 +24,15 @@ record MediaSource(String url, String embed, String liveUrl) {
             !("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme())))
             throw new IllegalArgumentException("请输入视频链接");
         String host = uri.getHost().toLowerCase(Locale.ROOT);
+        MediaSource domestic=NativeLive.parse(host,uri.getRawPath());
+        if(domestic!=null)return domestic;
         if (host.equals("youtu.be") || host.equals("youtube.com") || host.equals("www.youtube.com") ||
             host.equals("m.youtube.com") || host.equals("www.youtube-nocookie.com")) {
             String path=uri.getPath();
             String id="";
             if(host.equals("youtu.be")) id=path.substring(Math.min(1,path.length()));
+            else if(path.matches("/live/[A-Za-z0-9_-]{11}/?"))
+                return new MediaSource("https://www.youtube.com/live/"+path.split("/")[2],"");
             else if(path.equals("/watch")) {
                 for(String field:(uri.getRawQuery()==null?"":uri.getRawQuery()).split("&"))
                     if(field.startsWith("v=")) id=field.substring(2);

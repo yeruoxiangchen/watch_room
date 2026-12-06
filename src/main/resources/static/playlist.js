@@ -23,6 +23,7 @@ function mediaTitle(source) {
   if (source === '/media/sintel.mp4') return 'Sintel · 预告片';
   if (source === '/media/demo.webm') return '同映演示短片';
   const url = new URL(source, location.href);
+  if(nativeProvider(source))return nativeProvider(source)+'直播 · '+url.pathname.split('/').filter(Boolean).pop();
   if (url.hostname === 'www.youtube.com' && url.searchParams.has('v')) return 'YouTube · '+url.searchParams.get('v');
   if (url.hostname === "live.bilibili.com") return "B 站直播 · 房间 "+url.pathname.slice(1);
   if (url.hostname === "www.bilibili.com") return "B 站 · "+url.pathname.split("/")[2]+(url.searchParams.has("p")?" · 第 "+url.searchParams.get("p")+" P":"");

@@ -46,6 +46,7 @@ namespace WatchRoom {
     }
 
     internal sealed class Player : Form {
+        readonly LivePlayer livePlayer=new LivePlayer();
         WebView2 web;
         CoreWebView2MemoryUsageTargetLevel? appliedMemoryTarget;
         ulong navigationId;
@@ -57,6 +58,8 @@ namespace WatchRoom {
         readonly FlowLayoutPanel bar = new FlowLayoutPanel();
         readonly Label message = new Label();
         readonly Button compact;
+        readonly ToolTip toolbarTips = new ToolTip();
+        readonly Font symbolFont = new Font("Segoe MDL2 Assets", 12);
         string destination;
         bool small;
         Rectangle previous;
@@ -76,14 +79,23 @@ namespace WatchRoom {
             bar.Dock = DockStyle.Top;
             bar.AutoSize = true;
             bar.WrapContents = true;
-            AddButton("大厅", (s,e) => OpenInvite(Campus.Home));
-            AddButton("重新连接", async (s,e) => await Reconnect());
+            bar.BackColor = Color.FromArgb(24, 29, 32);
+            bar.ForeColor = Color.Gainsboro;
+            bar.Padding = new Padding(5, 2, 5, 2);
+            AddIcon("大厅", "\uE80F", (s,e) => OpenInvite(Campus.Home));
+            AddIcon("重新连接", "\uE72C", async (s,e) => await Reconnect());
             runtime = AddButton("获取 WebView2", (s,e) => OpenBrowser("https://developer.microsoft.com/microsoft-edge/webview2/"));
             runtime.Visible = false;
-            var pin = new CheckBox { Text = "置顶", Appearance = Appearance.Button, AutoSize = true };
-            pin.CheckedChanged += (s,e) => TopMost = pin.Checked;
+            var pin = new CheckBox { Text = "\uE718", Appearance = Appearance.Button, TextAlign = ContentAlignment.MiddleCenter };
+            StyleIcon(pin, "窗口置顶");
+            pin.FlatAppearance.BorderSize = 0;
+            pin.FlatAppearance.CheckedBackColor = Color.FromArgb(68, 85, 84);
+            pin.CheckedChanged += (s,e) => {
+                TopMost = pin.Checked;
+                toolbarTips.SetToolTip(pin, pin.Checked ? "取消置顶" : "窗口置顶");
+            };
             bar.Controls.Add(pin);
-            compact = AddButton("小窗", (s,e) => ToggleCompact());
+            compact = AddIcon("小窗", "\uE8A7", (s,e) => ToggleCompact());
             message.AutoSize = true;
             message.Padding = new Padding(4,7,4,4);
             message.Text = "正在打开校园观影服务…";
@@ -93,6 +105,7 @@ namespace WatchRoom {
             Resize += (s,e) => ApplyMemoryPolicy();
         }
         void DropView() {
+            livePlayer.Dispose();
             loaded = false;
             refreshing = null;
             appliedMemoryTarget = null;
@@ -106,7 +119,12 @@ namespace WatchRoom {
         protected override void OnFormClosed(FormClosedEventArgs e) {
             closing = true;
             DropView();
+            toolbarTips.Dispose();
             base.OnFormClosed(e);
+        }
+        protected override void Dispose(bool disposing) {
+            base.Dispose(disposing);
+            if (disposing) symbolFont.Dispose();
         }
         async Task CreateView() {
             if (closing || initializing) return;
@@ -128,7 +146,7 @@ namespace WatchRoom {
                 if (closing || web != view) return;
                 view.AllowExternalDrop = true;
                 var core = view.CoreWebView2;
-                core.Settings.UserAgent += " WatchRoomDesktop/1.2";
+                core.Settings.UserAgent += " WatchRoomDesktop/1.3";
                 core.ProcessFailed += (sender, ev) => {
                     var kind = ev.ProcessFailedKind;
                     if (web != view || closing) return;
@@ -154,8 +172,11 @@ namespace WatchRoom {
                         if (!closing && web == view && !recoveryPaused) await Reconnect();
                     }));
                 };
+                core.WebMessageReceived += (s, ev) => livePlayer.Receive(core,ev);
+                await core.AddScriptToExecuteOnDocumentCreatedAsync("if(top===self && location.origin==='https://10.102.33.100:19843')document.addEventListener('DOMContentLoaded',()=>document.documentElement.dataset.liveBridge='desktop',{once:true});");
                 core.NavigationStarting += (sender, ev) => {
                     if (closing || web != view || !Campus.IsCampus(ev.Uri)) { ev.Cancel = true; return; }
+                    livePlayer.Dispose();
                     navigationId = ev.NavigationId;
                     destination = ev.Uri;
                     ApplyMemoryPolicy(ev.Uri);
@@ -234,6 +255,23 @@ namespace WatchRoom {
             try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); }
             catch (Exception e) { message.Text = e.Message; }
         }
+        void StyleIcon(ButtonBase control, string label) {
+            control.AutoSize = false;
+            control.Size = new Size(38, 32);
+            control.Margin = new Padding(1);
+            control.Font = symbolFont;
+            control.FlatStyle = FlatStyle.Flat;
+            control.BackColor = bar.BackColor;
+            control.ForeColor = bar.ForeColor;
+            control.AccessibleName = label;
+            toolbarTips.SetToolTip(control, label);
+        }
+        Button AddIcon(string label, string glyph, EventHandler onClick) {
+            var button = AddButton(glyph, onClick);
+            StyleIcon(button, label);
+            button.FlatAppearance.BorderSize = 0;
+            return button;
+        }
         Button AddButton(string name, EventHandler onClick) {
             var button = new Button { Text = name, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
             button.Click += onClick;
@@ -258,7 +296,9 @@ namespace WatchRoom {
                 Size = new Size(600, 450);
             } else { Bounds = previous; WindowState = previousState; }
             small = !small;
-            compact.Text = small ? "恢复窗口" : "小窗";
+            compact.Text = small ? "\uE923" : "\uE8A7";
+            compact.AccessibleName = small ? "恢复窗口" : "小窗";
+            toolbarTips.SetToolTip(compact, compact.AccessibleName);
             ApplyCompact();
         }
         async void ApplyCompact() {

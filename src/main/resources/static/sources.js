@@ -2,7 +2,7 @@
 function isLivePlaylist(source) {
   const url = new URL(source, location.origin);
   return url.pathname.toLowerCase().endsWith('.m3u8') ||
-    (url.hostname === 'live.bilibili.com' && /^\/(6|7734200)\/?$/.test(url.pathname));
+    !!nativeProvider(source) || (['www.youtube.com','youtube.com','youtu.be','m.youtube.com'].includes(url.hostname)) || (url.hostname === 'live.bilibili.com' && /^\/[1-9]\d*\/?$/.test(url.pathname));
 }
 function validateSource(input) {
   if (input === "/api/live-clock/index.m3u8") return input;

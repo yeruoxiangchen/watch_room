@@ -28,7 +28,13 @@ upgradeMedia(state)
 for _,item in ipairs(queue) do upgradeMedia(item) end
 local liveTarget
 local function reply(kind)
-  return cjson.encode({type=kind, state=state, now=now, liveTarget=liveTarget})
+  local cast
+  if op=='sync' and state.liveHls then
+    local info=redis.call('HMGET',base..':cast','member','id','owner','instance')
+    if info[1] and info[3]==owner and info[4]==state.instance and
+        (not state.hostMember or state.hostMember==info[1]) then cast=info[2] end
+  end
+  return cjson.encode({type=kind, state=state, now=now, liveTarget=liveTarget, hostCast=cast})
 end
 local function commit(playback)
   if playback then state.version = state.version + 1 end
@@ -198,7 +204,9 @@ end
 -- Frame offset = program time minus server time of presentation. Comparing
 -- offsets compares pictures at one instant even when reports arrive apart.
 if state.liveHls and (op == 'sync' or op == 'leave') then
-  local expires, offsets = base..':hls:expires', base..':hls:offset'
+  local kind = args.liveSample and args.liveSample.kind or 'pdt'
+  local lane = base..':hls:'..(state.instance or state.room or '')..':'..kind
+  local expires, offsets = lane..':expires', lane..':offset'
   for _,id in ipairs(redis.call('ZRANGEBYSCORE',expires,'-inf',now)) do
     redis.call('ZREM',offsets,id)
   end
@@ -217,7 +225,7 @@ if state.liveHls and (op == 'sync' or op == 'leave') then
   end
   local top = redis.call('ZREVRANGE',offsets,0,0,'WITHSCORES')
   if top[1] then
-    liveTarget = {member=top[1],program=now+tonumber(top[2]),at=now,
+    liveTarget = {kind=kind,member=top[1],program=now+tonumber(top[2]),at=now,
       untilMs=tonumber(redis.call('ZSCORE',expires,top[1])),instance=state.instance}
   end
 end

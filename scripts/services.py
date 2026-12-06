@@ -70,7 +70,7 @@ proxy_root = Path(os.getenv("WATCH_PROXY_ROOT", str(data / "tools/haproxy")))
 proxy = os.getenv("HAPROXY_BIN") or shutil.which("haproxy") or str(proxy_root / "usr/sbin/haproxy")
 proxy_config = data / "run/haproxy.cfg"
 services["gateway"] = (public, [proxy, "-db", "-f", str(proxy_config)])
-if action == "start":
+if action in ("start","reload-gateway"):
     if not os.access(proxy, os.X_OK):
         raise SystemExit("Install HAProxy or run bash scripts/setup_proxy.sh before start")
     template = (Path(__file__).resolve().parents[1] / "config/haproxy.cfg.in").read_text()
@@ -101,18 +101,38 @@ if action == "start":
         if host!=str(addr):
             tls+=f"\n    http-request redirect prefix https://{host}:{https} code 302 if !{{ ssl_fc }} {{ dst {addr} }}"
     template = template.replace("@LAN_BIND@",extra).replace("@TLS_BIND@",tls)
-    proxy_config.write_text(template.replace("@PUBLIC@", str(public)).replace("@A@", str(ports[0])).replace("@B@", str(ports[1])))
-if action == "stop":
+    proxy_config.write_text(template.replace("@SOCKET@",str(data/"run/haproxy.sock")).replace("@PUBLIC@", str(public)).replace("@A@", str(ports[0])).replace("@B@", str(ports[1])))
+def proxy_env():
+    env=dict(os.environ)
+    if Path(proxy).is_relative_to(proxy_root):
+        lib=str(proxy_root/"usr/lib"/sysconfig.get_config_var("MULTIARCH"))
+        env["LD_LIBRARY_PATH"]=lib+os.pathsep+env.get("LD_LIBRARY_PATH","")
+    return env
+
+if action=="reload-gateway":
+    old=record("gateway")
+    if not old:raise SystemExit("gateway is not running")
+    subprocess.run([proxy,"-c","-f",str(proxy_config)],env=proxy_env(),check=True)
+    with (data/"logs/gateway.log").open("ab") as log:
+        proc=subprocess.Popen(services["gateway"][1]+["-sf",str(old["pid"])],env=proxy_env(),
+            cwd=data,stdout=log,stderr=log,stdin=subprocess.DEVNULL,start_new_session=True)
+    time.sleep(.4)
+    if proc.poll() is not None:raise SystemExit("gateway reload failed")
+    state("gateway").write_text(json.dumps(dict(pid=proc.pid,ticks=identity(proc.pid),port=public)))
+elif action in ("stop-node-a","stop-node-b"):
+    stop(action[5:])
+elif action == "stop":
     for name in reversed(services):
         stop(name)
 elif action == "status":
     for name, (port, _) in services.items():
         row = record(name)
         print(f"{name}: " + (f"pid={row['pid']} port={row['port']} ready={ready(name,row['port'])}" if row else "stopped"))
-elif action == "start":
+elif action == "start" or action in ("start-node-a","start-node-b"):
     fresh = []
     try:
         for name, (port, cmd) in services.items():
+            if action!="start" and action!="start-"+name:continue
             row = record(name)
             if row:
                 if row["port"] != port or not ready(name, port):
@@ -124,6 +144,18 @@ elif action == "start":
             with (data / "logs" / (name + ".log")).open("ab") as log:
                 env = os.environ.copy()
                 if name in ("node-a", "node-b"):
+                    bundle=data/"releases"/name
+                    if bundle.is_symlink():
+                        bundle=bundle.resolve(strict=True)
+                        cmd=list(cmd);cmd[cmd.index("-jar")+1]=str(bundle/"watch-room.jar")
+                        env["WATCH_RELEASE"]=bundle.name
+                    env["WATCH_RESOLVER_PY"] = str(data/"tools/live-env/bin/python")
+                    env["WATCH_RESOLVER_SCRIPT"] = str(bundle/"live_sources.py") if bundle.is_dir() else str(Path(__file__).resolve().with_name("live_sources.py"))
+                    recovery_key=data/"run/recovery.key"
+                    if not recovery_key.exists():
+                        with os.fdopen(os.open(recovery_key,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w") as f:
+                            f.write(secrets.token_urlsafe(32))
+                    env["WATCH_RECOVERY_KEY"]=recovery_key.read_text().strip()
                     key_file = data / "run" / "bili-session.key"
                     if not key_file.exists():
                         with os.fdopen(os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as key:

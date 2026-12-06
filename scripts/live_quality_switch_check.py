@@ -46,7 +46,9 @@ async def main():
             await page.route('**/quality-fixture/**',segment)
             res=await page.request.post(ORIGIN+'/api/rooms',data={'source':'https://live.bilibili.com/6'})
             await page.goto(ORIGIN+'/?room='+(await res.json())['room'])
-            await expect(page.locator('#bili-share-note')).to_contain_text('没有房主管理权限')
+            await expect(page.locator('.controls #bili-quality')).to_be_enabled()
+            await expect(page.locator('#bili-source option[value=host]')).to_have_js_property('disabled', True)
+            await page.locator('#playback-settings > summary').click()
             selected=[]
             for i in (0,1,2,0):
                 q,label,_=QUALITIES[i]

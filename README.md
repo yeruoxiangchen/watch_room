@@ -1,158 +1,92 @@
-# 同映 · 多人同步观影房
+# 同映 · WatchRoom
 
-从观影大厅创建独立房间或粘贴邀请链接加入。每个房间有自己的片单、观众、弹幕和播放状态。首页默认创建空房，最近访问的房间保存在当前浏览器。
+一个可以自己部署的校园网观影房。房主上传影片或贴入直播链接，把邀请发给朋友；大家用电脑、手机或 Windows 客户端进入同一个房间，一起看、发弹幕、聊语音。房主可以先开场，后来的人会接上房间进度。
 
-校园网推荐使用 [HTTPS 观影大厅](https://10.102.33.100:19843/)，也保留 [HTTP 入口](http://10.102.33.100:19840/) 用于普通观影。从这个地址建房，再把房间内的邀请链接发给同学。部署到其他内网时，在启动网关前把本机内网 IPv4 写入 `$WATCH_DATA/campus-address` 或设置 `WATCH_LAN_IP`，两个应用节点和 Redis 仍监听本机。
+[快速部署](#快速部署) · [片源与画质](#片源与画质) · [客户端与校园网](#客户端与校园网) · [技术实现](#技术实现) · [运维与验收](#运维与验收)
 
-| 片源 | 使用方式 | 房间能同步什么 |
+![同映直播房，播放器下方直接切换画质与片源，右侧为讨论和语音](docs/screenshots/live-room.png)
+
+## 在房间里可以做什么
+
+- **邀请朋友**　在大厅创建独立房间，选择共同控制或主持人控制。朋友点链接或扫二维码入房；固定放映室会记住片单和点播进度，下次还能接着看。
+- **同步观看**　点播支持一起播放、暂停和拖动。对带节目时间戳的 HLS 直播，每端根据实际显示的帧跟随同房进度最快的观众。房主也可以通过 WebRTC 把播放器的画面和声音共享给成员，由各人选择观看方式。
+- **边看边聊**　弹幕跟随影片时间出现，右侧保留房间消息。全屏时也能发弹幕、评论和开麦。影片音量、其他成员的语音音量、弹幕字号、速度和透明度均可在本机独立调整。
+- **现场调画质**　支持多档的片源在播放器主控栏直接显示当前档位。平台账号有单独入口；弹幕设置就在输入框旁。
+
+| 观影大厅 | 全屏互动 |
+| --- | --- |
+| [![大厅里的私人放映室和邀请入口](docs/screenshots/lobby.png)](docs/screenshots/lobby.png) | [![大画面旁的房间消息与评论输入框](docs/screenshots/theater-discussion.png)](docs/screenshots/theater-discussion.png) |
+
+<details>
+<summary>查看手机上的直播房</summary>
+
+<img src="docs/screenshots/mobile-player.png" width="320" alt="手机直播房，画质、房主片源与弹幕输入均可直接操作">
+
+</details>
+
+## 片源与画质
+
+| 片源 | 怎么观看 | 可用控制 |
 | --- | --- | --- |
-| 本地 MP4 / WebM | 建房时上传，或进入房间后上传到共享片单。单文件上限 256 MiB，播放依赖浏览器支持文件内的编码 | 播放、暂停、拖动、片尾换片、随画面发送弹幕 |
-| 视频文件直链 | 粘贴所有观众浏览器可访问的 HTTP(S) 文件地址 | 同上 |
-| YouTube | 粘贴单个视频的 watch、youtu.be、Shorts 或 embed 链接，选择允许嵌入的点播影片 | 使用 YouTube IFrame Player API 同步播放、暂停和定位，可用房间进度条拖动，各人独立调音量 |
-| B 站普通投稿 | 输入 BV/av 播放页，可指定分 P。游客直接播放，HTTPS 房间可扫码绑定自己的账号 | 比较实际返回的 MP4 和可解码 DASH 音视频轨，默认选择兼容的最高档，各人可独立切换，房间同步暂停与进度 |
-| 自有或已获授权的 HLS 直播 | 大厅或片单中粘贴 .m3u8，勾选 HLS 直播，也可选择演示时钟 | 使用实际节目时间跟随同房最快端，支持全房暂停、回到实时画面 |
-| B 站直播间 | 粘贴数字房间号的直播页，例如英雄联盟赛事房 6 | 对当前身份查询实际返回的 HLS 档位，优先选择有节目时间的线路；没有兼容 HLS 时使用平台播放器 |
-| 腾讯视频 | 粘贴具体一集的 v.qq.com 完整播放页 | 房间共享片单和实时弹幕，每人控制各自的平台播放器 |
+| 本地 MP4 / WebM、视频直链 | 上传一次，同房成员从服务端读取；外部直链由各端加载 | 同步播放、暂停、拖动和片尾换片。上传单文件上限 256 MiB |
+| B 站投稿与直播 | 粘贴播放页或直播间地址。可在 HTTPS 房间扫码绑定个人账号，房主可授权成员使用当前片源 | 投稿支持分 P、同步定位；画质取平台为当前身份返回且设备能解码的档位 |
+| 虎牙、斗鱼、抖音直播 | 粘贴具体直播间的完整链接。可用游客线路，或在原站用自己的账号观看 | 游客线路按实际返回的档位切换。使用原站账号画质时，可通过桌面客户端或 Chrome / Edge 扩展连接原站播放器 |
+| YouTube 点播与直播 | 使用允许嵌入的视频，或打开原站 | 点播通过 IFrame Player API 同步播放、暂停、定位；直播及画质使用平台播放器能力 |
+| 自有 HLS 直播 | 粘贴设备可访问的 HTTPS 播放列表 | 有节目时间戳时可跨端校时；暂停后可以回到实时画面 |
+| 腾讯视频 | 打开具体剧集的播放页 | 共享选集、弹幕和讨论，影片进度由各自的平台播放器控制 |
 
-在 B 站片源的播放器下点击「扫码绑定 B 站」，使用哔哩哔哩 App 确认。绑定属于当前浏览器，保留七天，可手动解除；B 站返回登录失效后恢复游客状态。房主可以勾选自己有权分享的当前片源，其他成员从「播放身份」选择房主提供的片源。每次取清单和点播媒体范围都核对当前房间、片源及授权。切片、交接房主、解除绑定或撤回分享后，后续请求不能继续使用原授权。已缓冲画面和上游已签发的直播地址按各自的缓冲与有效期结束。旧房间未保存房主凭据时，可新建房间使用房主分享。两个节点共用 Redis 的加密登录记录；密钥由启动脚本保存在数据盘 run 目录内，备份恢复时须和 Redis 配套。
+从「我的片源」观看时，各人单独请求媒体。选「看房主共享」则接收房主已经播放的画面和声音，清晰度还取决于房主的采集质量与上行带宽。虎牙、抖音另支持配置开放平台 OAuth 绑定身份；具体配置见[平台账号说明](docs/guide.md#虎牙抖音网页账号绑定)。
 
-上传文件存入数据盘的 `media/uploads/`，可供持有文件链接的人读取，支持 HTTP Range。两个节点共用 4 GiB 上传配额，两个节点每 10 分钟用同一把分布式锁核对当前影片和片单引用。上传文件首次被发现无人引用后保留 24 小时，期间重新入片单会取消回收。适用于旧上传；单独保存下载直链不会延长保留期。内置样片不参与清理。大厅的可选片源《Sintel》预告片与封面画面来自 Blender Foundation，按 CC BY 3.0 发布。运行 `bash scripts/featured.sh` 可安装本地副本与裁剪后的封面。[项目官网](https://durian.blender.org/) · [许可](https://creativecommons.org/licenses/by/3.0/)
+## 快速部署
 
-### 房内直播跟随
-
-浏览器用随项目分发的 hls.js 1.7.4（支持时也可使用原生 HLS）读取直播列表和分片，跨域片源需允许浏览器读取资源，HTTPS 页面应使用 HTTPS 片源。房间使用视频帧显示回调，将帧的媒体时间通过分片的节目时间戳映射到同一时间轴。每 800 毫秒向已有 WebSocket 提交一次节目时间和校准后的显示时刻。Redis 以房间和当前片源实例校验样本，按节目时间减显示时刻排序，断开连接移除样本，超过 2.5 秒自动失效。暂时不可读的目标分片不会触发向缓冲区外跳转。缺少节目时间的流仍可独立播放。B 站官方嵌入播放器通过平台消息接口接收播放和暂停，缺少帧时间时显示平台播放模式。
-
-自建演示源把一分钟循环时钟画面编码为 60 个一秒分片，按服务器 UTC 时间生成滚动 HLS 列表并标记分钟切换。只需在启动时生成一次分片。房间内可看见秒和毫秒，关闭页面后无需后台编码。启动双节点后运行 `bash run.sh live-follow`，对三个同房浏览器和一个独立房间执行人为落后与画面比对，报告位于 `/data/zjr/watch_room/checks/live-follow.json`。
-
-## 使用
-
-在 Tracker 下运行：
+在 Linux 上准备 JDK 17 或更高版本、Maven、Redis Server、HAProxy、FFmpeg、Python 3.10+、Pillow 和 DejaVu 字体。首次启动会用 FFmpeg 的 libvpx 与 libx264 编码器生成本地演示片和校时直播源。例如在 Ubuntu 24.04，可先用下列命令安装运行依赖。
 
 ```bash
-cd internship_project_lab/watch_room
+sudo apt install openjdk-17-jdk maven redis-server haproxy ffmpeg python3-pil python3-venv fonts-dejavu-core openssl git curl
+```
+
+克隆仓库，指定可写的数据目录，然后启动服务。
+
+```bash
+git clone https://github.com/yeruoxiangchen/watch_room.git
+cd watch_room
+export WATCH_DATA="${XDG_DATA_HOME:-$HOME/.local/share}/watch-room"
+export JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 bash run.sh build
-# 如果系统和项目数据目录都没有 HAProxy，先执行 bash scripts/setup_proxy.sh
 bash run.sh start
 bash run.sh status
-bash run.sh test
-bash run.sh reliability
-bash run.sh strategy
-bash run.sh danmaku
-bash run.sh playlist
-bash run.sh lobby
-bash run.sh gather    # 双浏览器、双节点，访问真实 B 站点播源
-bash run.sh stop
 ```
 
-首次启动生成演示视频，启动专属 Redis、两个 Java 节点及 HAProxy。未配置校园网地址时仅监听服务器回环地址。日常使用统一入口 19840，可在 VS Code Remote SSH 的“端口”面板转发 19840 后打开 http://127.0.0.1:19840 ，也可以从笔记本终端运行：
+打开 **http://127.0.0.1:19840/**，选择「创建房间」，上传一段视频并点击「开场」。再用另一个浏览器窗口打开邀请链接，拖动进度条就能看到另一端跟随。默认入口监听本机；要让手机和朋友加入，按下一节启用局域网地址。停止服务使用 `bash run.sh stop`。
 
-```bash
-ssh -N -L 19840:127.0.0.1:19840 zjr@10.102.33.100
-```
+需要解析虎牙、斗鱼或抖音的游客线路时，运行 `bash run.sh setup-live`。它将独立的 Python 环境装到 `$WATCH_DATA/tools`。上传文件、Redis 持久化数据和日志也都归入 `$WATCH_DATA`。
 
-建房默认创建固定放映室。房主入房后点击顶部「开场」，可以独自开场，也可以先开场再选片。邀请链接支持扫码，好友填昵称后入房，开场后加入会跟随房间进度。成员的准备状态供房主参考。点击「结束本场」或最后一人离开时，固定房保留当前片源、待播片单和点播进度。下次可从大厅的最近访问进入同一房间，原浏览器配置保留房主身份。固定房快照存于原有 Redis AOF，临时房仍使用原有过期机制。主持人可立即转交主持权，或指定、撤销一位副主持。系统发现主持人离线后预留 20 秒重连；这段时间回房仍由原主持控制。超过等待期，在线副主持可以主动接任；接任后原主持重连为普通成员。仅主持人控制的即开房也可以转交。刷新或断线重连需要重新确认准备；开场后加入则直接跟随房间进度。想即开即看可在建房时取消勾选。
+## 客户端与校园网
 
-在页面创建房间，复制邀请链接，再用第二个浏览器窗口打开。19841、19842 保留为节点直连端口；通过 19840 分享的房间在任一 Java 节点退出后可从原链接重连到健康节点。其他电脑需要各自连接到同一服务，邀请地址中的 127.0.0.1 始终指本机。部署到共享域名时，可用支持 WebSocket Upgrade 的 HTTPS 反向代理。邀请链接用于加入房间；播放控制权限由建房设置决定。临时房每次控制后保留 24 小时；固定房长期保留。
+- **手机与电脑浏览器**　首次部署时在启动前把服务器的私有 IPv4 写入 `$WATCH_DATA/campus-address`，运行 `bash scripts/campus_tls.sh` 生成该地址的证书。设备信任生成的公开 CA 后，从 `https://服务器内网IP:19843/` 进大厅，再复制邀请链接。麦克风和标签页采集需要受信任的 HTTPS 或 localhost。[证书与语音配置](docs/guide.md#开麦和个人观看设置)
+- **Windows 10/11 x64**　客户端与网页共用房间，支持拖入本地影片、邀请唤起、置顶和小窗，运行时使用 .NET Framework 4.8 与 WebView2。部署者可在 Linux 上用 .NET SDK 8、NSIS 3、OpenSSL、curl 和 unzip 运行 `bash scripts/build_desktop.sh`，生成后可从该部署的大厅下载。[Windows 源码](desktop/windows) · [打包脚本](scripts/build_desktop.sh)
+- **更换服务地址**　桌面端和直播扩展都校验房间来源。部署到自己的地址时，需同步调整 [Campus.cs](desktop/windows/Campus.cs)、[桌面桥接入口](desktop/windows/Program.cs)、[扩展匹配规则](desktop/live-extension/manifest.json) 和[扩展桥接入口](desktop/live-extension/room-bridge.js)，再重新构建服务和客户端。
 
-## 开麦和个人观看设置
+## 技术实现
 
-在同一个房间点「加入语音」，输入昵称并允许浏览器使用麦克风。语音面板中每位其他成员各有一个音量滑块；调到零只影响自己听到的那个人。影片音量和弹幕速度、大小、不透明度同样存在本地浏览器。全屏后可点「声音与弹幕设置」展开面板。腾讯视频的影片音量由嵌入播放器调整。
+| 层次 | 技术栈 | 设计与职责 |
+| --- | --- | --- |
+| 房间服务 | Java 17、Spring Boot、WebSocket、Redisson | 两个应用节点共用房间状态。Redis Lua 原子校验主持权限与指令版本，再更新状态，避免过期操作覆盖新进度 |
+| 广播与接入 | Redis Pub/Sub、Redis AOF、HAProxy | 房间事件跨节点广播，每个连接有独立发送队列。慢连接保留有序回执、合并过时的播放状态；断线后从最新快照恢复 |
+| 播放与互动 | HTML5 Video、hls.js、dash.js、mpegts.js、Danmaku、Web Audio、WebRTC | 按片源选择播放器。语音经 WebSocket 传输，在收听端按成员混音；房主画面共享走 WebRTC |
+| 桌面与运维 | C#、WinForms、WebView2、NSIS；Prometheus、Alertmanager、Grafana | 桌面端管理播放窗口与进程恢复。管理员在独立入口排查房间问题，发布时逐节点探测、切换与回退 |
 
-语音每房最多 8 人。浏览器使用 AudioWorklet 采集 16 kHz 单声道 PCM，每 40 ms 发一帧；两节点通过房间 WebSocket 与 Redis Pub/Sub 传递音频。接收端对每个成员单独设置 Web Audio GainNode。音频不落盘，房间成员离开或连接关闭后释放麦克风。语音租约在后台断链后回收。影片媒体文件和 YouTube 视频仍由观看者各自加载。
+同机部署使用一个 HAProxy、两个 Java 进程和一个 Redis 实例。它能演练应用节点退出后的重连；网关与 Redis 仍是这套部署的单点。[房间协议与故障恢复](docs/guide.md#实现)
 
-浏览器要求麦克风运行在受信任的 HTTPS 或本机 localhost。部署可在数据目录的 `tls/gateway.pem` 安装自己的证书链与私钥。当前私网 IP 的部署使用 `bash scripts/campus_tls.sh` 签发仅用于这个地址的本地证书。Windows 设备可以用已有 SSH 别名安全复制并信任本项目的公有证书，随后从 HTTPS 大厅建房、发送邀请。证书命令只需每台设备执行一次：
+## 运维与验收
 
-```powershell
-scp sever:/data/zjr/watch_room/tls/watch-room-ca.crt "$env:TEMP/watch-room-ca.crt"
-certutil -user -addstore Root "$env:TEMP/watch-room-ca.crt"
-```
+| 想验证什么 | 仓库入口 |
+| --- | --- |
+| 上传的影片能否跨端拖动、全屏与开麦 | [多端观影测试](scripts/viewing_check.py) 使用 8 个隔离的浏览器会话接入两个节点，其中 3 端使用测试麦克风校验实际收到的音频 |
+| 一次播放操作能否通知所有连接 | [广播测试](scripts/browser_test.py) 在本机建立 64 个 WebSocket 连接，检查 8 次指令共 512 次状态投递 |
+| 切画质后加载的是否真是另一条流 | [画质测试](scripts/live_quality_switch_check.py) 使用可区分的视频帧核对解码结果，也检查两个档位返回相同分片的情况 |
+| 节点退出、观众卡住时怎么恢复 | [节点故障演练](scripts/reliability.py) 在隔离环境终止一个节点；[管理员恢复流程](docs/guide.md#管理员入口与故障处理)按房间定位问题，可请求重新同步或重新加载片源 |
 
-有校内域名和浏览器受信任的服务器证书时，把域名写入数据目录的 `tls/public-host`（或设置 `WATCH_TLS_HOST`），DNS 指向校园 IP，`tls/gateway.pem` 安装匹配的证书链和私钥。下次启动网关后，校园 HTTP 邀请会保留房间参数跳转到该 HTTPS 域名；本机节点端口仍可直接使用。检查当前网关实际提供的证书：
+运行浏览器测试需安装 Python Playwright 及其 Chromium，并设置 `PLAYWRIGHT_PYTHON` 与 `PLAYWRIGHT_BROWSERS_PATH` 指向本机安装位置。在服务运行时执行 `bash run.sh viewing` 或 `bash run.sh test`，结果写入 `$WATCH_DATA/checks/`。[完整使用与运维手册](docs/guide.md) · [滚动发布与回退](docs/guide.md#滚动发布与恢复)
 
-```bash
-bash run.sh tls-status
-```
-
-也可以使用前述 SSH 转发，直接打开 `http://localhost:19840` 并允许麦克风。成员之间用房间 ID 加入同一服务器。两个入口属于不同浏览器来源，建议建房时直接选择准备使用的入口。
-
-`bash run.sh viewing` 覆盖八端上传视频共看、全屏和个人设置，以及三路测试麦克风的实际音频信号。 `bash run.sh youtube` 用两个独立浏览器访问真实 YouTube API 和视频，核对主持人播放、暂停和拖动后的对端状态；`WATCH_YT_TEST=contract bash run.sh youtube` 用测试播放器复核同一控制流程。两者分别报告在 `$WATCH_DATA/checks/` 下。
-
-## 观影模式与控制权
-
-- **多人放映**是默认模式，原有房间沿用此行为。一位观众的媒体加载缓慢时，其他人继续看。
-- **好友共看**在开播、重播、播放中拖动时等待当轮在线成员缓冲。每次操作产生新版本；就绪报告绑定连接和版本。暂停可取消，离开可解除等待，后加入的人自行追齐。超过 6 秒释放等待；释放时以 Redis 时间设置 300 毫秒共同起播提前量。客户端在等待截止时请求同步，后台标签页恢复时按权威时间追齐。暂停时拖动只改变位置。
-- **仅主持人可控制**在创建时选择。控制凭据保存在建房标签页的会话存储中，刷新可继续操作；邀请链接不含凭据。服务端检查每次控制指令，观众仍可上报就绪。关闭建房会话后没有主持人移交入口。
-- 房间的“播放诊断”展示当前节点、快照版本、最近的往返时间、进度差、缓冲状态和自动跳转次数。需要排查某次控制时，可启用 Spring 日志级别 `logging.level.lab.watch.RoomSocket=DEBUG`，按房间和版本串起控制结果。
-
-## 共享片单与连播
-
-房间里的每个人都能在播放器下方添加视频链接或上传本地文件，可选填片名。想用内置短片体验，可直接填 `/media/demo.webm`，给每一项起不同的片名。最多暂存 24 部待播影片。共同控制模式下成员可调序、移除或直接播放其中一项；主持人专控房把这些操作留给主持人。选播会从片单取出指定项，其余影片保持原顺序。
-
-- 浏览器播到片尾后向服务器报告播放实例、播放版本和时长。Redis 在一次脚本中核对当前影片、取下一项、重置媒体时间并广播。同一链接连续入队两次也对应两个播放实例。专控房由主持人浏览器登记当前影片时长，普通观众只能在服务端进度确已接近该片尾时触发连播。若主持人在新片登记时长前离开，观众仍可通过投票切片。
-- 好友模式换片时复用全员就绪等待；普通放映模式各自缓冲。切片前的片尾回报和弹幕不会作用于新影片。片单为空时停在片尾，后续可选择重播或添加影片再点击“播放下一部”。
-- 至少两个浏览器身份在线即可发起切片投票。第一票冻结近 20 秒内同步过的浏览器身份，30 秒内获得过半支持就切到下一部；刷新、重连或同源多标签使用同一个匿名身份。该身份存于浏览器本地，按浏览器计票。调序、移除和换片都会结束原投票。
-- 片单有独立版本。多人同时加片可依次追加；同一次加片重试使用原条目 ID。基于旧顺序的调序或切片会收到最新快照。纯片单更新不改变播放版本，也不会打断好友房的缓冲等待。刷新后从同一房间快照恢复当前片和片单。
-
-`bash run.sh playlist` 使用两个独立的 Chromium 进程（桌面与 Pixel 7 模拟），分别连接两个 Java 节点。两端实际播至片尾后同时投递片尾通知，检查只消耗一个片单项。测试也覆盖主持人权限、旧版本冲突、同源影片连播、刷新重复投票、空队列收尾与重连恢复。报告在 `$WATCH_DATA/checks/playlist.json`。
-
-## 实时弹幕
-
-在播放器下方输入文字，按回车或点“发送”。两种观影模式都支持；主持人专控房的普通观众也可以发言。“播放设置”中的“弹幕显示”可调整速度、字号与不透明度，同一浏览器会记住选择，其他观众保持各自的设置。
-
-- 每条消息携带发送者正在看的视频帧时间与本轮播放时间线编号。同房观众看到对应画面才显示；暂停时文字也会滚动。主动拖动或重播进入新时间线，旧段的文字不会再次出现。
-- 使用房间 WebSocket 和 Redis Pub/Sub 跨节点广播。服务端在同一次 Lua 调用中校验时间线、限流、按消息 ID 去重并发布。发送者也从广播显示，收到回执才清空已提交的文字。显示“发送结果待确认”时，可用同一条草稿重试。
-- 每条最多 80 个 Unicode 码点。每 10 秒每条连接最多 5 条、全房最多 60 条。弹幕属于实时互动；中途加入和重连从当前时刻接收。落后画面超过 3 秒的消息跳过，等待本地画面最多 60 秒，屏幕拥挤时优先保持可读。
-- 渲染复用本地随包分发的 Danmaku 2.0.10 DOM 发行版，文字使用 DOM 文本节点。轨道布局、滚动动画由库处理；画面时间、去重、开关、重连和发送反馈由房间应用处理。[Danmaku 源码与 MIT 许可](https://github.com/weizhenye/Danmaku)
-
-## 实现
-
-交互参考 [OpenTogetherTube](https://github.com/dyc3/opentogethertube)。本项目使用独立的网页播放器控制逻辑与房间协议，服务端直接复用 Spring WebSocket、Tomcat 和 Redisson。视频由浏览器通过 HTTP 读取，WebSocket 传控制指令、房间状态和实时弹幕。
-
-- **时间与状态。** Redis 为每个房间保存片源、播放状态、锚点位置、锚点时间、版本。Java 节点通过同一个 Lua 脚本读取 Redis 时间并原子地比较版本、更新快照、发布事件。两个基于同一版本的指令最多接受一个；另一个客户端收到冲突回执和最新快照。
-- **同步与恢复。** 节点在第一位观众加入时订阅独立房间频道，确认订阅后再读快照；最后一位离开 2 秒后退订，期间重入会取消退订。节点只向本地房间成员转发完整快照。客户端忽略旧版本；加入和重连时主动取快照，在线每 5 秒用请求往返中点估算时差，并补齐可能丢失的最后一次广播。时钟保留最近 8 个合格的采样，取低延时样本估计偏移。误差持续后才启动变速，不同进出阈值防止反复切换；缓冲期间停止追赶，恢复时可直接重新定位。用户本地音量独立。
-- **慢连接隔离。** Redis 订阅回调将快照与弹幕分发到各连接的异步队列。每个连接通过 Jakarta WebSocket 异步写出，同一时间只有一个在途写入和最多一个待发广播快照；积压时新版本覆盖旧版本。普通回执、冲突回执和结束通知按序发送。超过 32 条待发播放回执或发送失败时关闭该连接，让客户端通过重连恢复。播放回执和最新快照均优先于弹幕。弹幕回执与广播分别最多暂存 8 条和 24 条，满时淘汰同类最旧消息。旧客户端继续使用原播放协议。
-- **节点切换。** HAProxy 用同一端口承载 HTTP 与 WebSocket。它探测两个后端的 /internal/ready（包含一次 Redis 访问）；失效节点停止接收新请求。浏览器重新握手后，从共享 Redis 获取房间最新状态。当前部署共用单个 Redis 和单个 HAProxy。
-- **媒体与持久化。** 房间状态存放于启用 AOF 的单机 Redis；两个 Java 进程共享它。B 站公开 MP4 由本服务转发；YouTube、腾讯视频和一般外部直链由客户端访问。服务管理器保存进程启动标识，启动失败仅回收本次新建的进程。
-
-## 验收
-
-`bash run.sh test` 在两个已启动的节点上创建新房间，以三个隔离的 Chromium 会话验证播放、中途加入、暂停、拖动以及离线期间错过操作后重连。另在两节点对同版本发出互斥操作，检查接受/拒绝回执，并从 64 个本地 WebSocket 连接观测 8 次广播。报告和截图输出到 `/data/zjr/watch_room/checks/`。报告中的播放偏差取三个页面媒体时间的最大差，按各页采样时刻校正；广播耗时从本机浏览器发出指令算到各连接收到相应版本，包含浏览器调度。重连时间包含浏览器自动化观测开销。
-
-运行 `bash run.sh reliability` 时，先用固定写入延迟在发送层对比逐个同步发送与独立异步发送，验证连续广播合并、回执顺序和积压上限。随后启动使用独立目录和端口的一套临时服务，通过统一入口加入房间，强制结束其中一个 Java 进程，在另一节点拖动并暂停，再检查原页面自动重连、暂停位置和操作回执。最后复跑原有浏览器用例并释放临时进程。故障与回归结果保存至 `/data/zjr/watch_room/checks/reliability.json`；发送层对照耗时与真实 WebSocket 广播耗时分别记录。
-
-播放器下方展开「播放设置」，再打开「播放诊断」；全屏时从互动面板进入同一设置。诊断详情显示控制回执往返、节点读取房间状态的耗时、原生播放器当前播放位置之后的连续缓冲，以及近两秒采样窗的丢帧数。外部平台 iframe 只展示房间控制链路。保存按钮导出当前窗口最近 32 条状态变化和断线恢复事件；在线导出时，可在节点日志中按房间、播放实例、成员及时间查找 `playback_report`。报告不含媒体链接、房主凭据或聊天内容。
-
-在已运行的服务上执行 `bash run.sh diagnose` 可复测片源延迟、控制回执延迟、模拟的渲染丢帧和导出记录。执行 `bash run.sh reliability` 在隔离实例中终止一个应用节点，检查客户端是否记录恢复到存活节点。
-
-在已启动的双节点上运行 `bash run.sh strategy` 可复测观影策略。慢片源测试仅延迟一个浏览器的视频 HTTP 请求，保留 WebSocket 畅通，通过视频帧回调比较首个运动画面；协议测试覆盖过期就绪、手动暂停、6 秒超时、退房、重新订阅及主持人权限。抖动测试只改变一端 WebSocket 的上下行延迟，并加密时钟探测以缩短测试。确定性回放的时钟误差和浏览器帧偏差属于不同指标。多房间测试按 Redis 实际订阅节点数和已接受的事件数计算广播投递数量，并记录 Redis 输出字节和命令往返延迟。测试环境需要 Node.js 和 redis-cli；可用 REDIS_CLI 指定客户端路径。
-
-运行 `bash run.sh danmaku` 会用真实 Chromium 在两个节点创建房间。测试会阻塞一位观众的视频请求、保持其 WebSocket 畅通，记录弹幕首次出现在该观众屏幕上的视频时间。同时检查主持人专控房内发言、文字显示、隐藏、拖动、重连、跨房隔离、发送限流和高频发言期间的控制回执。报告及画面在 `$WATCH_DATA/checks/danmaku.json` 和 `danmaku-room.png`（默认数据根目录为 /data/zjr/watch_room）。
-
-依赖 JDK 17+、Maven、HAProxy、Redis、FFmpeg、Python/Pillow；浏览器验收另需 Python Playwright 和 Chromium。脚本默认使用当前服务器已有工具；可用 JAVA_HOME、MAVEN_BIN、REDIS_SERVER、FFMPEG、PLAYWRIGHT_PYTHON、PLAYWRIGHT_BROWSERS_PATH 指定其他安装。HAPROXY_BIN 可指定代理程序。Ubuntu 上可用 `bash scripts/setup_proxy.sh` 从本机 APT 索引对应的软件包安装到项目数据目录，安装前核对 SHA-256。WATCH_DATA、WATCH_PORT、WATCH_PORT_A、WATCH_PORT_B 和 WATCH_REDIS_PORT 可替换默认运行目录及端口。日志、构建、媒体、Redis 数据均在 `/data/zjr/watch_room/`。修改源码后依次执行 stop、build、start。
-
-
-## 视频回源与容量观测
-
-`bash run.sh media-status` 显示两个节点各自从启动至今的媒体回源字节数、请求量、进行中的媒体请求及峰值、按最近心跳统计的播放端数，以及最近 256 个浏览器首帧样本的 P95。首帧记录原生 video 从开始装载片源到首次呈现画面的时间，可能发生在开场前；外部 iframe 播放器不计入。roomConnections 按成功连接并收到房间状态的 WebSocket 连接计数，断线重连另计。两个节点的 P95 应分别读取。
-
-同一节点上请求同一签名地址和同一 Range 的观众可共享上游 HTTP 响应，各自从第一块开始读取。每次按需读取 32 KiB，每节点最多保留两份、每份最多 16 MiB；最后一个读者退出后放弃未读完的响应，已完整读取的响应最多保留 20 秒，遵守上游缓存指令。更大的请求直接流式转发。可用 `WATCH_SHARE_BILI_RANGES=false` 做对照。测量脚本 `scripts/media_load_check.py` 使用两节点的 2/8 个独立浏览器，记录首帧、跳转到第 20 秒的呈现时间和回源量。`scripts/bili_range_check.py` 另外逐字节比对上游，并检验 8 个同时读取相同 1 MiB 区间的客户端。
-
-文件回收的最近一次统计保存在 Redis 键 `watch:uploads:last-sweep`（仍被引用、处于宽限、该轮删除的文件数）。`scripts/upload_retention_check.py` 使用独立 Redis 和短宽限期，`scripts/host_recovery_check.py` 使用两个独立应用节点检查权限转交与重连。
-
-### 校园网 Windows 客户端
-
-Windows 10/11 x64 可从大厅右上角下载「Windows 客户端」，安装后从开始菜单打开「同映」。桌面端使用系统 WebView2，与手机、电脑浏览器共用房间、片单、弹幕和语音服务。连接地址为 `https://10.102.33.100:19843/`，设备须能访问该校园网地址。首次使用校园 HTTPS 的设备，可在安装器中勾选「为当前用户信任此校园观影服务的证书」。已安装的校园证书也供浏览器使用，可在 Windows 当前用户的证书管理器中查看。运行需要 .NET Framework 4.8 和 WebView2 Runtime。
-
-房主可把一个 MP4/WebM 拖进大厅，填写房间名称，点击「创建房间」后才会上传。朋友用普通邀请链接进入，Windows 设备也可在邀请预览中选择「用已安装的 Windows 客户端打开」。桌面工具栏支持置顶、小窗和重新连接。浏览器和客户端分别保存登录状态；在哪里创建房间，就从哪里主持。
-
-Linux 打包入口为 `bash scripts/build_desktop.sh`（.NET SDK 8、NSIS 3、OpenSSL、unzip、curl）。使用项目已有的校园公开 CA，安装包发布至 `$WATCH_DATA/media/desktop/WatchRoom-Setup-x64.exe`（默认数据根目录为 `/data/zjr/watch_room`）。签名证书及 WebView2 Runtime 不包含在安装包内。
-
-客户端 1.1 在同房邀请时置前原窗口；点击「重新连接」优先请求最新房间状态。已加入语音的成员短暂掉线时保留原麦克风与静音选择，30 秒恢复期内可以主动退出，超时会释放采集设备。完整退出后重新进房需要手动开麦。客户端在自己的 WebView 用户目录中记住最近一个已进入房间的身份，重新开窗可从大厅「最近访问」返回；恢复凭据的有效期为 24 小时，主持权限由当前房间状态决定。
-
-WebView2 浏览器进程异常退出时重建控件，渲染进程退出时重新导航；30 秒内连续失败时交由「重新连接」手动恢复。大厅最小化使用 Low 内存目标，活动房间保持 Normal。关闭窗口显式释放控件。实现参考 [微软 WinForms 示例](https://github.com/MicrosoftEdge/WebView2Samples/blob/main/SampleApps/WebView2WindowsFormsBrowser/BrowserForm.cs) 和 [WebView2 进程故障处理](https://learn.microsoft.com/microsoft-edge/webview2/concepts/process-related-events)。
-
-Windows 上关闭现有同映，再从 PowerShell 运行 `& "$env:LOCALAPPDATA\Programs\WatchRoom\check-processes.ps1"`，可检查重复启动是否复用宿主，采样空闲进程树并核对正常关闭后已观测进程是否退出。
-
-客户端 1.2 只在实际选用 HLS 或 DASH 时加载对应的播放器。HLS 请求保留约 30 秒已播缓冲，直播同步保存最近 128 个分片的时间信息。窗口改变大小时仅在内存目标改变时通知 WebView2。窗口和浏览器控件由 WinForms 的 STA 界面线程管理，重复的异步重连请求会合并，过期导航的回调会被忽略。
-
-程序文件位于 `%LOCALAPPDATA%\Programs\WatchRoom`，浏览器缓存和登录状态归 WebView2 管理，使用 `%LOCALAPPDATA%\WatchRoom\BrowserProfile`。1.2 起，客户端运行期间共享打开同一用户的 `installation.lock`，安装器和卸载器必须独占打开它才能继续；系统在进程退出时释放句柄。从旧版升级前请先退出旧版。资源采样只由独立的 Windows 检查脚本按需执行。[WebView2 线程模型](https://learn.microsoft.com/microsoft-edge/webview2/concepts/threading-model) · [WebView2 用户数据目录管理](https://learn.microsoft.com/microsoft-edge/webview2/concepts/user-data-folder)
+首页直播截图用于展示播放器与房间互动，画面中的节目及平台标识归原权利人。大厅展示的《Sintel》预告来自 Blender Foundation，采用 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)。

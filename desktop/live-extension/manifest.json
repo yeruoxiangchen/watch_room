@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "同映 · 直播播放器",
+  "version": "1.1.0",
+  "description": "将本人在直播原站观看的画面带回校园观影房。",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab","tabCapture","storage","scripting"],
+  "host_permissions": ["https://www.huya.com/*","https://www.douyu.com/*","https://live.douyin.com/*","https://www.youtube.com/*"],
+  "content_scripts": [{"matches":["https://10.102.33.100/*","http://127.0.0.1/*","http://localhost/*"],"js":["room-bridge.js"]}],
+  "action":{"default_title":"将此直播标签页的画面和声音带回同映"},
+  "background":{"service_worker":"background.js"}
+}

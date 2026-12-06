@@ -25,6 +25,7 @@ async def main():
         for p in (a,b):
             await p.wait_for_function("film.paused && !state.playing")
         await b.wait_for_function("Math.abs(film.currentTime-state.position)<.15")
+        await a.locator("#account-settings > summary").click()
         await a.locator("#bili-login").click()
         await a.wait_for_function("document.querySelector('#bili-code').getAttribute('src')?.startsWith('data:image/')")
         headers={"X-Watch-Account":"1"}

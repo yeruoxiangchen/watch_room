@@ -38,7 +38,7 @@ async def main():
         await asyncio.gather(*(pg.wait_for_function("film.paused && Math.abs(film.currentTime-12)<.12") for pg in pages))
         await a.locator("#volume").fill("24")
         assert await b.locator("#volume").input_value()=="80"
-        await a.locator("#playback-settings > summary").click()
+        await a.locator("#bullet-adjust").click()
         for key,val in [("speed","1.75"),("size","28"),("opacity","50")]: await a.locator("#bullet-"+key).fill(val)
         for key,val in [("speed","1"),("size","20"),("opacity","100")]:
             assert await b.locator("#bullet-"+key).input_value()==val

@@ -1,18 +1,18 @@
 'use strict';
 
 const playbackFindings = {
-  connecting: ['正在连接房间', '等待服务端首次返回房间状态。'],
+  connecting: ['正在连接房间', ''],
   missing: ['房间已过期或不存在', '请检查邀请链接。'],
-  disconnected: ['房间控制连接中断', '正在重连。已经缓冲的画面可能仍能播放。'],
-  controlSlow: ['房间控制响应较慢', '播放或暂停指令可能延迟，请查看往返和服务端耗时。'],
+  disconnected: ['房间控制连接中断', '正在重连。'],
+  controlSlow: ['房间控制响应较慢', '请稍候再试。'],
   empty: ['等待选片', ''],
   idle: ['等待播放', ''],
   blocked: ['浏览器等待播放授权', '请点击播放器的“开始观看”。'],
-  external: ['平台播放器', '可以检查房间连接，画面和缓冲由平台播放器管理。'],
+  external: ['平台播放器', '可在原站查看播放状态。'],
   source: ['片源加载失败', '请重试片源或切换线路。'],
   decodeError: ['播放器报告解码错误', '可尝试其他编码格式或播放线路。'],
-  buffering: ['正在等待媒体数据', '播放位置附近的缓冲不足。可等待加载，或在片源支持时降低画质。'],
-  dropping: ['本机画面丢帧', '播放位置已有缓冲，但画面仍在丢帧。可降低画质或关闭占用较高的程序。'],
+  buffering: ['正在等待媒体数据', '可稍等片刻或降低画质。'],
+  dropping: ['本机画面丢帧', '可降低画质或关闭其他程序。'],
   seeking: ['正在定位画面', ''],
   observing: ['正在采样', ''],
   playing: ['播放正常', '']
@@ -113,21 +113,20 @@ class PlaybackDiagnostics {
     const [label,action]=playbackFindings[code];
     this.panel.dataset.finding=code;
     if(this.panel.open) {
-      const rows=[label,action];
-      if(ahead!==null)rows.push('缓冲 '+ahead.toFixed(1)+' 秒');
-      if(frames)rows.push('近窗丢帧 '+frames.dropped+' / '+frames.total);
-      if(freshAck)rows.push('控制往返 '+this.receipt.rttMs+' ms（服务端读取房间状态 '+this.receipt.serverMs+' ms）');
-      if(this.recovery)rows.push('最近重连 '+this.recovery.at.slice(11,19)+' UTC，耗时 '+this.recovery.ms+' ms');
-      this.panel.querySelector('.finding').textContent=rows.filter(Boolean).join(' · ');
+      const button=this.panel.querySelector('button');
+      button.textContent=ready?'反馈并保存诊断记录':'保存诊断记录';
+      button.title=ready?'发送本标签页的播放状况，供管理员协助恢复，并下载本地记录。':'离线时仅下载本地记录。';
+      this.panel.querySelector('.finding').textContent=action?label+'。'+action:label;
     }
   }
   download() {
     if(!this.sample)return;
-    const report={schema:1,room,latest:this.sample,recovery:this.recovery,events:this.events};
+    const report={schema:1,room,latest:this.sample,recovery:this.recovery,events:this.events,
+      resolution:this.video.videoWidth?[this.video.videoWidth,this.video.videoHeight]:null};
     // The service logs the room, playback instance, member and node for this receipt.
     // Keep URLs, invitation credentials, chats and account details out of the report.
     report.member=party.member;
-    if(ready)request('sync',undefined,{diagnosticReport:true});
+    if(ready)request('sync',undefined,{diagnosticReport:true, supportsRecovery:true, reportInstance:this.instance, finding:this.lastCode});
     const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob);
     const link=document.createElement('a');

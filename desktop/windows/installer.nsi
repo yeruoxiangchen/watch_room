@@ -72,7 +72,7 @@ Section "同映 Windows 客户端" Main
   WriteRegStr HKCU "Software\Classes\watchroom" "" "URL:WatchRoom Invitation"
   WriteRegStr HKCU "Software\Classes\watchroom" "URL Protocol" ""
   WriteRegStr HKCU "Software\Classes\watchroom\shell\open\command" "" '"$INSTDIR\WatchRoom.exe" "%1"'
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WatchRoom" "DisplayVersion" "1.2"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WatchRoom" "DisplayVersion" "1.3"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WatchRoom" "DisplayName" "同映 · 校园观影"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WatchRoom" "UninstallString" '"$INSTDIR\Uninstall.exe"'

@@ -25,9 +25,9 @@ sdkrow=$("$sdk" --list-sdks | awk '/^8\./{row=$0} END{print row}')
 sdkbase=${sdkrow#*[}; sdkbase=${sdkbase%]}
 compiler="$sdkbase/${sdkrow%% *}/Roslyn/bincore/csc.dll"
 refs=()
-for name in mscorlib System System.Core System.Drawing System.Windows.Forms Microsoft.VisualBasic; do refs+=("-r:$ref/$name.dll"); done
+for name in mscorlib System System.Core System.Drawing System.Windows.Forms System.Web.Extensions Microsoft.VisualBasic; do refs+=("-r:$ref/$name.dll"); done
 "$sdk" "$compiler" -nologo -noconfig -nostdlib -utf8output -deterministic+ -target:winexe -platform:x64 -out:"$package/WatchRoom.exe" "${refs[@]}" \
-    -r:"$package/Microsoft.Web.WebView2.WinForms.dll" -r:"$package/Microsoft.Web.WebView2.Core.dll" "$ROOT/desktop/windows/Program.cs" "$ROOT/desktop/windows/Campus.cs"
+    -r:"$package/Microsoft.Web.WebView2.WinForms.dll" -r:"$package/Microsoft.Web.WebView2.Core.dll" "-resource:$ROOT/desktop/live-extension/media.js,media.js" "-resource:$ROOT/desktop/live-extension/account.js,account.js" "$ROOT/desktop/windows/LivePlayer.cs" "$ROOT/desktop/windows/Program.cs" "$ROOT/desktop/windows/Campus.cs"
 openssl x509 -in "$DATA/tls/watch-room-ca.crt" -outform der -out "$package/WatchRoomCampus.cer"
 "${MAKENSIS:-makensis}" -V2 "-DPACKAGE=$package" "$ROOT/desktop/windows/installer.nsi"
 publish="$DATA/media/desktop"

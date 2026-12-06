@@ -84,7 +84,7 @@ class RoomBilibili {
         if(epoch!==this.pollEpoch)return;
         const {state}=await this.account('poll');
         if(epoch!==this.pollEpoch)return;
-        if(state==='bound'){dialog.close();await this.reload();return;}
+        if(state==='bound'){dialog.close();await this.reload();return true;}
         if(state==='expired'){status.textContent='二维码已过期，关闭后可重新获取。';return;}
         if(state==='scanned')status.textContent='已扫码，请在手机上确认。';
       }
@@ -101,6 +101,7 @@ class RoomBilibili {
     this.playingFragment=null;
     this.selectedLive=null;this.dash?.reset();this.dash=null;this.base=null;this.options=[];
     $('quality-check').hidden=true;$('quality-result').textContent='';$('bili-share-note').textContent='';
+    $('bili-quality-label').hidden=true;
     $('bili-tools').hidden=true; $('live-quality-info').hidden=true;
     if($('bili-dialog').open)$('bili-dialog').close();
   }
@@ -121,11 +122,14 @@ class RoomBilibili {
     if(!response.ok)return;
     const data=await response.json();
     if(!this.base || generation!==this.generation || instance!==data.instance)return;
-    $('bili-source-label').hidden=!data.enabled;
+    $('bili-source-label').hidden=false;
+    const host=$('bili-source').options[1];
+    host.disabled=!data.enabled;
+    host.textContent=data.enabled?'房主片源':'房主未分享';
     $('bili-share-label').hidden=!data.canManage || (!this.bound && !data.enabled);
     $('bili-share-note').textContent=data.canManage?
       (this.bound || data.enabled?'':'绑定 B 站账号后可共享片源'):
-      '房主片源共享'+(data.enabled?'已开启':'已关闭')+' · 本页没有房主管理权限';
+      '';
     $('bili-share').checked=data.enabled;
     if(!data.enabled && $('bili-source').value==='host'){
       $('bili-source').value='self';
@@ -154,7 +158,7 @@ class RoomBilibili {
       frame.contentWindow.postMessage('setPlayer-'+JSON.stringify({type:'play',value:playing}),'https://www.bilibili.com');
       this.externalPlaying=playing;
     }
-    $('time').textContent=state.gathering?'等待开场':state.livePaused?'全房已暂停':'平台直播 · 无节目时间';
+    liveStatus(state.gathering?'待开场':state.livePaused?'已暂停':'直播中','平台播放器');
   }
   async reload(preferredKey) {
     this.playingFragment=null;
@@ -162,7 +166,7 @@ class RoomBilibili {
     const base=this.base, generation=++this.generation;
     if(!base)return;
     $('quality-check').hidden=true;$('quality-result').textContent='';
-    const select=$('bili-quality');select.disabled=true;select.replaceChildren();select.parentElement.hidden=true;
+    const select=$('bili-quality');select.disabled=true;select.replaceChildren(new Option('画质…',''));select.parentElement.hidden=false;
     this.dash?.reset();this.dash=null;
     this.closeExternal();
     $('live-quality-info').hidden=true;
@@ -184,6 +188,7 @@ class RoomBilibili {
       const response=await fetch(this.endpoint('/choices'),{cache:'no-store'});
       if(generation!==this.generation)return;
       if(this.isLive && response.status===422) {
+        select.parentElement.hidden=true;
         this.external=true;film.hidden=true;
         $('bili-account-status').textContent='当前线路使用 B 站嵌入播放器，画质可在播放器内调整';
         this.alignExternal();party.attend();controls();return;
@@ -211,13 +216,16 @@ class RoomBilibili {
             .sort((a,b)=>b.quality-a.quality || Number(b.key==='mp4')-Number(a.key==='mp4') || b.bandwidth-a.bandwidth)
             .map(r=>({...r,label:r.key==='mp4'?(mp4Labels[r.quality]||r.quality)+' · MP4':r.label+' · '+r.codecs.split('.')[0]}));
       if(!this.options.length)throw Error('当前设备没有可解码的音视频组合');
+      select.replaceChildren();
       for(const o of this.options)select.add(new Option(o.label,o.key));
       select.disabled=this.options.length<2;
-      select.parentElement.hidden=this.isLive && select.disabled;
+      select.parentElement.hidden=false;
+      select.title=select.disabled?'当前片源仅提供这一档画质':'切换画质';
       select.value=this.options.some(option=>option.key===preferredKey)?preferredKey:this.options[0].key;
       this.select(select.value);
     } catch(e) {
       if(generation!==this.generation)return;
+      select.parentElement.hidden=true;
       $('bili-account-status').textContent=e.message;
       if(this.isLive){live.error=e.message;controls();}
       else {

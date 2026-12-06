@@ -22,6 +22,7 @@ class Rooms {
     private final String script;
 
     private final String commentScript;
+    private final String castScript;
 
     private final UploadRetention uploads;
 
@@ -31,6 +32,7 @@ class Rooms {
         this.json = json;
         script = loadScript("room.lua");
         commentScript = loadScript("comment.lua");
+        castScript = loadScript("cast.lua");
     }
 
     private static String loadScript(String file) throws java.io.IOException {
@@ -54,7 +56,7 @@ class Rooms {
         MediaSource media;
         try { media = source.isEmpty() ? new MediaSource("","") : MediaSource.parse(source); }
         catch (IllegalArgumentException e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST,e.getMessage()); }
-        if (input.liveHls() && !media.isPlaylist())
+        if (input.liveHls() && !media.isPlaylist() && !NativeLive.youtubeWatch(media.url()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "HLS 直播需要 m3u8 播放列表地址");
         String mode = input.mode() == null ? "screening" : input.mode();
         if (!List.of("friends", "screening").contains(mode))
@@ -62,7 +64,7 @@ class Rooms {
         String id = UUID.randomUUID().toString();
         var state = json.createObjectNode().put("room", id).put("source",media.url()).put("embed",media.embed())
             .put("mode",mode).put("hostOnly",input.hostOnly()).put("playing", false).put("position", 0).put("at", 0).put("version", 1);
-        if (input.liveHls() || media.liveUrl() != null) state.put("liveHls",true);
+        if (input.liveHls() || media.platformLive() || media.liveUrl() != null) state.put("liveHls",true);
         if (media.liveUrl() != null) state.put("liveUrl",media.liveUrl());
         String name = input.name()==null ? "" : input.name().strip();
         if (name.codePointCount(0,name.length())>40) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"房名最多 40 字");
@@ -108,6 +110,31 @@ class Rooms {
         for(String row:redis.<String>getList(key(id)+":danmaku:history",StringCodec.INSTANCE).range(0,99))
             history.add(json.readTree(row));
         return history;
+    }
+
+    String cast(String room, String member, JsonNode input) {
+        String op=input.path("op").asText();
+        var args=json.createObjectNode().put("op",op);
+        if (!op.equals("cast_disconnect")) {
+            if (!uuid(input.path("cast").asText())) return "invalid";
+            args.put("cast",input.path("cast").asText());
+            args.put("instance",input.path("instance").asText());
+            if (op.equals("cast_start")) {
+                if (!uuid(input.path("token").asText())) return "forbidden";
+                args.put("token",input.path("token").asText());
+            }
+            if (op.equals("cast_offer") || op.equals("cast_answer")) {
+                String sdp=input.path("sdp").asText();
+                if (!sdp.startsWith("v=0") || sdp.length()>28000) return "invalid";
+                args.put("sdp",sdp);
+                if (op.equals("cast_offer")) {
+                    if (!uuid(input.path("peer").asText())) return "invalid";
+                    args.put("peer",input.path("peer").asText());
+                }
+            }
+        }
+        return redis.getScript(StringCodec.INSTANCE).eval(RScript.Mode.READ_WRITE,castScript,
+            RScript.ReturnType.VALUE,List.of(key(room)),member,channel(room),args.toString());
     }
 
     String comment(String room, String member, JsonNode input) {
@@ -157,8 +184,8 @@ class Rooms {
                 if (!uuid(item)
                     || title.isEmpty() || title.codePointCount(0,title.length()) > 80
                     || title.codePoints().anyMatch(Character::isISOControl)) return null;
-                if (input.path("liveHls").asBoolean(false) || media.liveUrl() != null) {
-                    if (!media.isPlaylist()) return null;
+                if (input.path("liveHls").asBoolean(false) || media.platformLive() || media.liveUrl() != null) {
+                    if (!media.isPlaylist() && !NativeLive.youtubeWatch(media.url())) return null;
                     args.put("liveHls",true);
                 }
                 if (media.liveUrl() != null) args.put("liveUrl",media.liveUrl());

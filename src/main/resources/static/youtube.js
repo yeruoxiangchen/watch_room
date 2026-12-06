@@ -12,7 +12,7 @@ function loadYouTube() {
   return youtubeLoading;
 }
 function youtubeId(source) {
-  return /^https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})$/.exec(source)?.[1];
+  return /^https:\/\/www\.youtube\.com\/(?:watch\?v=|live\/)([\w-]{11})$/.exec(source)?.[1];
 }
 class RoomYouTube {
   constructor() {this.epoch=0;}
@@ -27,8 +27,8 @@ class RoomYouTube {
     this.failed=true; this.ready=false; clearTimeout(this.watchdog);
     $('yt-error').textContent=text; $('yt-help').hidden=false; controls();
   }
-  async open(id) {
-    this.close(); this.active=true;
+  async open(id,isLive=false) {
+    this.close(); this.active=true;this.isLive=isLive;
     const epoch=this.epoch;
     $('yt-original').href='https://www.youtube.com/watch?v='+id;
     $('yt-box').hidden=false;
@@ -38,12 +38,13 @@ class RoomYouTube {
       const mount=document.createElement('div'); $('yt-box').append(mount);
       this.watchdog=setTimeout(()=>this.error('YouTube 未就绪，请检查此设备能否打开原站。'),28000);
       this.player=new YT.Player(mount,{width:'100%',height:'100%',videoId:id,
-        playerVars:{playsinline:1,controls:0,disablekb:1,fs:0,origin:location.origin},
+        playerVars:{playsinline:1,controls:isLive?1:0,disablekb:1,fs:0,origin:location.origin},
         events:{
           onReady:()=>{if(epoch!==this.epoch)return;clearTimeout(this.watchdog);this.failed=false;
             $('yt-help').hidden=true;this.ready=true;setFilmSound();align();controls();},
           onStateChange:event=>{
             if(epoch!==this.epoch || !this.ready || !ready || !state || pending || this.blocked) return;
+            if(isLive || viewerRecovery.job)return;
             if(performance.now()<this.waitUntil || (state.hostOnly && !isHost())) return;
             if(event.data===2 && state.playing && !state.waitUntil) request('pause');
             if(event.data===1 && !state.playing && !state.waitUntil) request('play');
@@ -52,6 +53,29 @@ class RoomYouTube {
           onError:e=>{if(epoch===this.epoch)this.error(({100:'该视频已移除或设为私享。',101:'片主禁止站外播放。',150:'片主禁止站外播放。',153:'YouTube 未接受当前站点的来源标识。'})[e.data] || 'YouTube 播放失败（'+e.data+'）。');}
         }});
     } catch(e) {if(epoch===this.epoch)this.error(e.message);}
+  }
+  liveSample() {
+    const pos=this.position();
+    if(!this.isLive || !this.ready || this.player.getPlayerState()!==1 || document.hidden || !(pos>0))return null;
+    // Relative YouTube media time is shared only by viewers of this exact broadcast.
+    return {instance:state.instance,frameAt:Math.round(clock()+timing.offset),kind:'youtube',program:Math.round(pos*1000)};
+  }
+  backToLive(){if(this.ready && this.duration()>0)this.player.seekTo(Math.max(0,this.duration()-1),true);}
+  alignLive(now) {
+    if(!this.ready)return;
+    const paused=state.livePaused || state.gathering;
+    const code=this.player.getPlayerState(), ts=performance.now();
+    if(ts>this.commandAt && !this.blocked && (paused?code===1:code!==1 && code!==3)){
+      this.commandAt=ts+1200;
+      if(paused)this.player.pauseVideo();else this.player.playVideo();
+    }
+    const target=live.target;
+    if(!paused && code===1 && target?.instance===state.instance && target.member!==party.member &&
+        target.untilMs>now && target.program<1e12 && ts-this.lastSeek>3500){
+      const goal=Math.min(this.duration(),(target.program+now-target.at)/1000);
+      if(goal>this.position()+1.5){this.lastSeek=ts;this.player.seekTo(goal,true);}
+    }
+    liveStatus(paused?'已暂停':'直播中','YouTube 直播');
   }
   duration() {return this.ready ? this.player.getDuration() : 0;}
   position() {return this.ready ? this.player.getCurrentTime() : null;}

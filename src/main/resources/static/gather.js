@@ -14,7 +14,7 @@ async function previewInvitation() {
     $('preview-name').textContent=preview.name || '朋友的观影房';
     $('preview-film').textContent=(preview.title || (preview.source?mediaTitle(preview.source):'等待选片'))+
       (preview.gathering?' · 等待房主开场':' · 加入观影');
-    $('join-name').value=sessionStorage.getItem('watch:nickname') || '';
+    if (!$('join-name').value) $('join-name').value=sessionStorage.getItem('watch:nickname') || '';
     const form=$('accept-invite');
     form.querySelector('button').disabled=false;
     form.onsubmit=event=>{
@@ -62,6 +62,7 @@ class Gathering {
   }
   device() {
     if(!state.source)return 'empty';
+    if(personal.enabled)return personal.stats?.ready?'ready':'external';
     if(state.embed || biliPlayer.external)return 'external';
     if(yt.active)return yt.failed?'failed':yt.ready && yt.duration()>0?'ready':'loading';
     return film.error?'failed':film.readyState>=2?'ready':'loading';
