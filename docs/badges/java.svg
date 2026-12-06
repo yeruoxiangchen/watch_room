@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="66" height="22" viewBox="0 0 66 22" role="img" aria-labelledby="title">
+  <title id="title">Java · 17</title>
+  <clipPath id="edge"><rect width="66" height="22" rx="4"/></clipPath>
+  <g clip-path="url(#edge)"><rect width="38" height="22" fill="#424953"/><rect x="38" width="28" height="22" fill="#ae482b"/></g>
+  <g fill="#fff" font-family="DejaVu Sans,Arial,sans-serif" font-size="11" text-anchor="middle">
+    <text x="19" y="15">Java</text>
+    <text x="52" y="15">17</text>
+  </g>
+</svg>

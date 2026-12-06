@@ -1,10 +1,34 @@
 # 同映 · WatchRoom
 
-一个可以自己部署的校园网观影房。房主上传影片或贴入直播链接，把邀请发给朋友；大家用电脑、手机或 Windows 客户端进入同一个房间，一起看、发弹幕、聊语音。房主可以先开场，后来的人会接上房间进度。
+[![Java 17](docs/badges/java.svg)](#技术实现) [![Spring Boot 3.5](docs/badges/spring-boot.svg)](#技术实现) [![Redis Pub/Sub](docs/badges/redis.svg)](#技术实现) [![WebRTC 画面共享](docs/badges/webrtc.svg)](#技术实现) [![Windows WebView2](docs/badges/webview2.svg)](#客户端与校园网)
 
-[快速部署](#快速部署) · [片源与画质](#片源与画质) · [客户端与校园网](#客户端与校园网) · [技术实现](#技术实现) · [运维与验收](#运维与验收)
+一个可以自己部署的校园网观影房。房主上传影片或贴入直播链接，朋友从 **Windows 桌面客户端、电脑网页或手机浏览器** 进入同一房间，一起看、发弹幕、聊语音。房主可以先开场，后来的人会接上房间进度。
 
-![同映直播房，播放器下方直接切换画质与片源，右侧为讨论和语音](docs/screenshots/live-room.png)
+[三端实拍](#三端实拍) · [支持的片源](#支持的片源) · [快速部署](#快速部署) · [技术实现](#技术实现) · [运维与验收](#运维与验收)
+
+## 三端实拍
+
+同一场直播，三种观看方式。点击截图可查看原图。
+
+<table>
+  <tr>
+    <th width="68%">Windows 桌面客户端</th>
+    <th width="32%">手机端 · 浏览器竖屏</th>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/live-room.png"><img src="docs/screenshots/live-room.png" alt="Windows 客户端内的直播播放器、讨论区和语音入口"></a></td>
+    <td rowspan="3" valign="top"><a href="docs/screenshots/mobile-live.jpg"><img src="docs/screenshots/mobile-live.jpg" alt="手机实拍，同一直播下方的画质选择、弹幕输入与三人房间"></a></td>
+  </tr>
+  <tr><th>网页端 · 电脑浏览器</th></tr>
+  <tr><td><a href="docs/screenshots/theater-discussion.png"><img src="docs/screenshots/theater-discussion.png" alt="电脑网页端观看同场直播，右侧显示房间成员与讨论"></a></td></tr>
+</table>
+
+<details>
+<summary>查看 Windows 桌面客户端的观影大厅</summary>
+
+![Windows 桌面客户端的观影大厅，支持创建房间和通过邀请加入](docs/screenshots/lobby.png)
+
+</details>
 
 ## 在房间里可以做什么
 
@@ -13,29 +37,9 @@
 - **边看边聊**　弹幕跟随影片时间出现，右侧保留房间消息。全屏时也能发弹幕、评论和开麦。影片音量、其他成员的语音音量、弹幕字号、速度和透明度均可在本机独立调整。
 - **现场调画质**　支持多档的片源在播放器主控栏直接显示当前档位。平台账号有单独入口；弹幕设置就在输入框旁。
 
-| 观影大厅 | 全屏互动 |
-| --- | --- |
-| [![大厅里的私人放映室和邀请入口](docs/screenshots/lobby.png)](docs/screenshots/lobby.png) | [![大画面旁的房间消息与评论输入框](docs/screenshots/theater-discussion.png)](docs/screenshots/theater-discussion.png) |
+## 支持的片源
 
-<details>
-<summary>查看手机上的直播房</summary>
-
-<img src="docs/screenshots/mobile-player.png" width="320" alt="手机直播房，画质、房主片源与弹幕输入均可直接操作">
-
-</details>
-
-## 片源与画质
-
-| 片源 | 怎么观看 | 可用控制 |
-| --- | --- | --- |
-| 本地 MP4 / WebM、视频直链 | 上传一次，同房成员从服务端读取；外部直链由各端加载 | 同步播放、暂停、拖动和片尾换片。上传单文件上限 256 MiB |
-| B 站投稿与直播 | 粘贴播放页或直播间地址。可在 HTTPS 房间扫码绑定个人账号，房主可授权成员使用当前片源 | 投稿支持分 P、同步定位；画质取平台为当前身份返回且设备能解码的档位 |
-| 虎牙、斗鱼、抖音直播 | 粘贴具体直播间的完整链接。可用游客线路，或在原站用自己的账号观看 | 游客线路按实际返回的档位切换。使用原站账号画质时，可通过桌面客户端或 Chrome / Edge 扩展连接原站播放器 |
-| YouTube 点播与直播 | 使用允许嵌入的视频，或打开原站 | 点播通过 IFrame Player API 同步播放、暂停、定位；直播及画质使用平台播放器能力 |
-| 自有 HLS 直播 | 粘贴设备可访问的 HTTPS 播放列表 | 有节目时间戳时可跨端校时；暂停后可以回到实时画面 |
-| 腾讯视频 | 打开具体剧集的播放页 | 共享选集、弹幕和讨论，影片进度由各自的平台播放器控制 |
-
-从「我的片源」观看时，各人单独请求媒体。选「看房主共享」则接收房主已经播放的画面和声音，清晰度还取决于房主的采集质量与上行带宽。虎牙、抖音另支持配置开放平台 OAuth 绑定身份；具体配置见[平台账号说明](docs/guide.md#虎牙抖音网页账号绑定)。
+本地 MP4 / WebM、视频直链、HLS 直播、B 站视频与直播、YouTube 视频与直播、腾讯视频，以及虎牙、斗鱼和抖音直播。
 
 ## 快速部署
 
